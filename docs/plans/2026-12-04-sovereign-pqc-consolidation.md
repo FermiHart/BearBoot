@@ -4,7 +4,7 @@ Date: 2026-12-04
 Status: executing in automode at the owner's request
 
 This is the working checklist for the nine waves agreed on 2026-12-04. The
-final state has one `main` branch, no auxiliary worktrees, no `experimental/pqc`
+final state has one `main` branch, no auxiliary worktrees, no `crypto/pqc`
 directory and no dependence on third-party cryptography in the production
 path. A wave is complete only when its code, tests, documentation and evidence
 are present; an unchecked box is not a marketing claim.
@@ -61,7 +61,7 @@ are present; an unchecked box is not a marketing claim.
 
 ## Wave 8 — Release candidate and consolidation
 
-- [ ] Move `experimental/pqc` to `crypto/pqc` and update all consumers.
+- [ ] Move `crypto/pqc` to `crypto/pqc` and update all consumers.
 - [ ] Merge hardening and PQC into `main`; remove auxiliary worktrees.
 - [ ] Migration guide, release candidate and complete CI gate.
 
@@ -75,7 +75,7 @@ are present; an unchecked box is not a marketing claim.
 ## Final acceptance
 
 - [ ] `main` is the only required checkout.
-- [ ] No `experimental/pqc`, `BearBoot-hardening` or PQC feature worktree.
+- [ ] No `crypto/pqc`, `BearBoot-hardening` or PQC feature worktree.
 - [ ] `make check` and the PQC gate pass from a clean checkout.
 - [ ] No OpenSSL, liboqs, BearSSL or third-party cryptography in production.
 - [ ] Public claims match the checked-in evidence.

@@ -1,7 +1,7 @@
 # pqc_native — hosted BBP + PQC native-consumer proof
 
 Status: **Wave 4 hosted proof**. This directory contains only new proof
-files. It does not modify the root `Makefile`, `experimental/pqc`, existing
+files. It does not modify the root `Makefile`, `crypto/pqc`, existing
 adapters, the SDK, or other ports.
 
 The harness plays both roles of a native OS handoff in one hosted process:
@@ -34,11 +34,11 @@ reimplement BBP or PQC logic:
   verification and `bbp_evidence()`;
 - `adapters/pqc_bbp/bbp_pqc_adapter.c` — envelope verification plus exact
   evidence binding;
-- `experimental/pqc/src/mldsa_sign.c` — ML-DSA verify/keygen/sign (the file
+- `crypto/pqc/src/mldsa_sign.c` — ML-DSA verify/keygen/sign (the file
   includes `mldsa.c` with signing enabled);
-- `experimental/pqc/src/envelope.c` and `envelope_sign.c` — versioned PQC
+- `crypto/pqc/src/envelope.c` and `envelope_sign.c` — versioned PQC
   envelope verification and host signing;
-- `experimental/pqc/src/sha3.c` and `pqc_meta.c` — ML-DSA dependencies.
+- `crypto/pqc/src/sha3.c` and `pqc_meta.c` — ML-DSA dependencies.
 
 The generic envelope translation units reference Ed25519 entry points for
 their hybrid suites. This proof links the sovereign Ed25519/SHA-512 sources

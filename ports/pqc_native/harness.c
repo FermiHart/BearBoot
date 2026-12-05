@@ -12,7 +12,7 @@
  *     canonical bbp_evidence() stream.
  *
  * Authentication:
- *   - experimental/pqc signs that exact evidence stream as the payload of a
+ *   - crypto/pqc signs that exact evidence stream as the payload of a
  *     versioned PQC envelope (suite 1, ML-DSA-44).
  *   - adapters/pqc_bbp/bbp_pqc_adapter_verify_evidence() verifies every
  *     envelope signature, runs the caller's key policy, and only then checks
@@ -91,7 +91,7 @@ struct expected_policy {
 };
 
 static uint8_t handoff_storage[sizeof(struct bbp_info) + ARENA_BYTES]
-    __attribute__((aligned(8)));
+    __attribute__((aligned(4096)));
 static uint8_t evidence_original[EVIDENCE_CAP];
 static uint8_t evidence_rebuilt[EVIDENCE_CAP];
 static uint8_t evidence_tampered[EVIDENCE_CAP];

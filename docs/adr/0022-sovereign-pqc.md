@@ -21,7 +21,7 @@ library in the production path.
 
 ## Decision
 
-Create an independent experimental library under `experimental/pqc/` with the
+Create an independent experimental library under `crypto/pqc/` with the
 following properties:
 
 1. **Public standards, own implementation.** Implement FIPS 204 (ML-DSA) first,

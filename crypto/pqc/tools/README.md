@@ -2,7 +2,7 @@
 
 `pqc_envelope_tool` is a C11 host-side CLI for the RFC 0005 BBP2PQC envelope.
 It is deliberately **not** part of the frozen BBP v1.1/v2 ABIs and is not wired
-into the root `Makefile` or `experimental/pqc/Makefile` yet.
+into the root `Makefile` or `crypto/pqc/Makefile` yet.
 
 It supports:
 
@@ -20,7 +20,7 @@ both.  Ed25519 signing is opt-in at compile time and requires
 `BBP_PQC_ED25519_ENABLE_SIGN`.
 
 ```sh
-cd experimental/pqc
+cd crypto/pqc
 cc -Wall -Wextra -Werror -std=c11 -O2 -g \
   -DBBP_PQC_ED25519_ENABLE_SIGN -Iinclude \
   src/pqc_meta.c src/sha3.c src/sha512.c src/mldsa_sign.c \

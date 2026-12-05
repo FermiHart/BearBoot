@@ -19,7 +19,7 @@ import tarfile
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = (ROOT / "sdk" / "VERSION").read_text(encoding="ascii").strip()
 WIRE_VERSION = "1.1"
-PQC_ROOT = "experimental/pqc"
+PQC_ROOT = "crypto/pqc"
 MAX_SOURCE_DATE_EPOCH = (1 << 32) - 1
 MAX_VERSION_LENGTH = 32
 VERSION_PATTERN = re.compile(

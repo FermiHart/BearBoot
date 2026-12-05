@@ -254,10 +254,10 @@ class SdkPackageTests(unittest.TestCase):
 
     @unittest.skipUnless(
         all((ROOT / path).is_file() for path in (
-            "experimental/pqc/include/pqc/ed25519.h",
-            "experimental/pqc/include/pqc/sha512.h",
-            "experimental/pqc/src/ed25519.c",
-            "experimental/pqc/src/sha512.c",
+            "crypto/pqc/include/pqc/ed25519.h",
+            "crypto/pqc/include/pqc/sha512.h",
+            "crypto/pqc/src/ed25519.c",
+            "crypto/pqc/src/sha512.c",
         )),
         "Ed25519 verify sources are not available yet",
     )

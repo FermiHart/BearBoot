@@ -6,7 +6,7 @@
 # Makefile changes.
 
 ROOT     := ../..
-PQC_DIR  := $(ROOT)/experimental/pqc
+PQC_DIR  := $(ROOT)/crypto/pqc
 ADAPTER  := $(ROOT)/adapters/pqc_bbp
 
 BUILD_DIR := build
@@ -50,11 +50,13 @@ HEADERS := $(ROOT)/include/bbp/bbp.h \
            $(PQC_DIR)/include/pqc/mldsa_sign.h \
            $(PQC_DIR)/include/pqc/ed25519.h
 
-.PHONY: all check test clean
+.PHONY: all check test test-hosted clean
 
 all: $(TARGET)
 
 check: test
+
+test-hosted: test
 
 test: $(TARGET)
 	./$(TARGET)

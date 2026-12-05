@@ -627,7 +627,7 @@ check: abi test v2-test v2-profile-test v2-vectors-test auth-envelope-test \
 	@echo "ALL HOST CHECKS PASSED"
 
 pqc-check:
-	$(MAKE) -C experimental/pqc check
+	$(MAKE) -C crypto/pqc check
 
 crc64-table-check:
 	@mkdir -p $(BUILD)

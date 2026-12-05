@@ -60,7 +60,7 @@ vectors/                   provenance for public test vectors
 ## Build
 
 ```sh
-make -C experimental/pqc check
+make -C crypto/pqc check
 python3 -m unittest tests.test_pqc_envelope_tool
 ```
 
