@@ -112,6 +112,7 @@ bbpctl inspect CAPTURE [--json]
 bbpctl verify CAPTURE [--json]
 bbpctl evidence CAPTURE [--algorithm sha256|sha384|sha512|blake2b]
                          [--stream PATH|-] [--json]
+bbpctl anonymize INPUT OUTPUT [--force]
 bbpctl fixture create OUTPUT [--force]
 bbpctl fixture corrupt INPUT OUTPUT --case CASE [--tag-index N] [--force]
 ```
@@ -119,6 +120,11 @@ bbpctl fixture corrupt INPUT OUTPUT --case CASE [--tag-index N] [--force]
 `inspect` is bounded and best-effort for a recognizable BBPC file. `verify`
 reports deterministic errors. `--stream -` writes only evidence bytes to
 stdout and reports the digest on stderr; it cannot be combined with `--json`.
+`anonymize` zeros identity-bearing INFO fields and the payload bodies of
+MODULES, CMDLINE, SECURITY, DEVICETREE and SMBIOS tags while preserving sizes
+and chain topology, then reseals INFO, tag and container CRCs. It is a
+deterministic sharing aid, not an anonymity proof: physical addresses, tag
+metadata and non-sensitive payloads remain available for regression analysis.
 File writes are atomic. Existing outputs are refused unless the fixture command
 has `--force`; evidence streams never overwrite. Corruption input and output
 must be different paths.

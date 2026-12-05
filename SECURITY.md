@@ -14,12 +14,16 @@ clamps trailing-array counts, and rejects overflowing / wrapping pointers.
 
 That protection has explicit preconditions. The consumer MUST make INFO and the
 declared walk window readable for the duration of parsing, SHOULD use
-`bbp_init_bounded` when the mapped tag extent is known, and MUST treat a nonzero HHDM
-hint as part of its trusted entry contract. Without a correct walk window, an
-architecturally plausible but unmapped pointer can still fault. The parser also
-returns pointers into producer-owned memory: the consumer MUST ensure those
-bytes cannot change concurrently, or copy validated data into kernel-owned
-memory before use. CRC detects changes; it does not make a check-and-use atomic.
+`bbp_init_bounded_strict` when the mapped tag extent and trusted HHDM mapping
+are already known, and MUST treat a nonzero HHDM hint as part of its trusted
+entry contract. `bbp_init_bounded` remains the BBP v1.1-compatible initializer:
+with a zero hint it may adopt a valid producer HHDM offset. Use the strict
+variant when that compatibility behavior is not wanted. Without a correct walk
+window, an architecturally plausible but unmapped pointer can still fault. The
+parser also returns pointers into producer-owned memory: the consumer MUST
+ensure those bytes cannot change concurrently, or copy validated data into
+kernel-owned memory before use. CRC detects changes; it does not make a
+check-and-use atomic.
 
 Structural validity is not semantic validity. Consumers still validate memory
 map overlap/reservations, address ownership, enum ranges, and platform-specific
@@ -88,8 +92,9 @@ an entry in `CHANGELOG.md` and, where relevant, a new ADR.
   `bbp_verify_blob` and refuse data whose `*_crc` fails (ADR-0006).
 - Honor the HHDM reachability contract (SPEC §10.1) or you risk a page fault
   inside `bbp_init` on a higher-half handoff.
-- Prefer `bbp_init_bounded` with the smallest mapped tag arena and preserve an
-  explicit nonzero HHDM hint as trusted consumer state.
+- Prefer `bbp_init_bounded_strict` with the smallest mapped tag arena and the
+  trusted nonzero HHDM hint. Use legacy `bbp_init_bounded` only when BBP v1.1
+  producer-HHDM adoption is required.
 - Quiesce the producer/DMA writer or copy validated tags before using returned
   pointers; otherwise a post-validation mutation creates a TOCTOU race.
 - Treat every v2/auth API as experimental and keep it outside a stable online

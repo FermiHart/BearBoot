@@ -246,6 +246,44 @@ class BbpctlTests(unittest.TestCase):
         wrong_magic.write_bytes(b"x" * bbpctl.HEADER_SIZE)
         self.assertEqual(self.run_cli("inspect", wrong_magic).returncode, 2)
 
+    def test_anonymize_is_deterministic_valid_and_identity_free(self):
+        raw = build_sensitive_capture()
+        source = self.directory / "sensitive.bbpc"
+        source.write_bytes(raw)
+
+        anonymized = bbpctl.anonymize_capture(raw)
+        self.assertEqual(anonymized, bbpctl.anonymize_capture(raw))
+        self.assertEqual(len(anonymized), len(raw))
+        self.assertNotIn(b"secret-host", anonymized)
+        self.assertNotIn(b"9.9-secret", anonymized)
+        self.assertNotIn(bytes(range(16)), anonymized)
+        self.assertNotIn(struct.pack("<Q", 0x1122334455667788), anonymized)
+
+        capture = bbpctl.parse_capture(anonymized)
+        errors, tags, _ = bbpctl.validation(capture)
+        self.assertEqual(errors, [])
+        self.assertEqual(capture.info_fields["bootloader_name"], "")
+        self.assertEqual(capture.info_fields["bootloader_version"], "")
+        self.assertEqual(capture.info_fields["checksum_valid"], True)
+        self.assertEqual(anonymized[bbpctl.INFO_OFFSET + 72:bbpctl.INFO_OFFSET + 112],
+                         b"\0" * 40)
+        self.assertEqual(tags[0].payload, bbpctl.parse_capture(raw).entries[0].payload)
+        self.assertEqual(tags[1].payload[32:], b"\0" * 24)
+        self.assertTrue(tags[1].checksum_valid)
+
+        output = self.directory / "anonymized.bbpc"
+        result = self.run_cli("anonymize", source, output)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual(output.read_bytes(), anonymized)
+        self.assertEqual(self.run_cli("anonymize", source, output).returncode, 2)
+        self.assertEqual(
+            self.run_cli("anonymize", source, output, "--force").returncode, 0
+        )
+        self.assertEqual(
+            self.run_cli("anonymize", source, source, "--force").returncode, 2
+        )
+        self.assertEqual(source.read_bytes(), raw)
+
     def test_overwrite_same_path_and_usage_protections(self):
         original = self.capture.read_bytes()
         result = self.run_cli("fixture", "create", self.capture)
@@ -269,6 +307,62 @@ class BbpctlTests(unittest.TestCase):
         self.assertEqual(
             self.run_cli("evidence", self.capture, "--stream", "-", "--json").returncode, 2
         )
+
+
+def build_sensitive_capture():
+    """A valid BBPC capture with identity-bearing INFO and a CMDLINE tag."""
+    hhdm = bytearray(40)
+    struct.pack_into(
+        "<QIHHQQQ", hhdm, 0,
+        bbpctl.BBP_TAG_HHDM, 40, 1, 0, 0x301000, 0, 0,
+    )
+    bbpctl._pack_checksum(hhdm, bbpctl.TAG_CHECKSUM_OFFSET)
+
+    cmdline = bytearray(56)
+    struct.pack_into(
+        "<QIHHQQ", cmdline, 0,
+        bbpctl.BBP_TAG_CMDLINE, 56, 1, 0, 0, 0,
+    )
+    struct.pack_into(
+        "<QIIQ", cmdline, 32,
+        0xDEADBEEF, 123, 0, 0x1122334455667788,
+    )
+    bbpctl._pack_checksum(cmdline, bbpctl.TAG_CHECKSUM_OFFSET)
+
+    info = bytearray(bbpctl.INFO_SIZE)
+    info[:16] = bbpctl.INFO_MAGIC
+    struct.pack_into("<HHI", info, 16, 1, 1, 240)
+    info[24:24 + len(b"secret-host")] = b"secret-host"
+    info[56:56 + len(b"9.9-secret")] = b"9.9-secret"
+    info[72:88] = bytes(range(16))
+    struct.pack_into("<QQQ", info, 88, 111, 222, 333)
+    struct.pack_into("<HHIQ", info, 112, 1, 1, 2, 0x200000)
+    struct.pack_into("<Q", info, 128, 0)
+    bbpctl._pack_checksum(info, bbpctl.INFO_CHECKSUM_OFFSET)
+
+    data_offset = bbpctl.align8(
+        bbpctl.DIRECTORY_OFFSET + 2 * bbpctl.DIRECTORY_ENTRY_SIZE
+    )
+    hhdm_offset = data_offset
+    cmdline_offset = bbpctl.align8(hhdm_offset + len(hhdm))
+    raw = bytearray(cmdline_offset + len(cmdline))
+    raw[bbpctl.INFO_OFFSET:bbpctl.INFO_OFFSET + bbpctl.INFO_SIZE] = info
+    bbpctl.DIRECTORY_STRUCT.pack_into(
+        raw, bbpctl.DIRECTORY_OFFSET, 0x200000, hhdm_offset, len(hhdm), 0
+    )
+    bbpctl.DIRECTORY_STRUCT.pack_into(
+        raw, bbpctl.DIRECTORY_OFFSET + bbpctl.DIRECTORY_ENTRY_SIZE,
+        0x301000, cmdline_offset, len(cmdline), 0,
+    )
+    raw[hhdm_offset:hhdm_offset + len(hhdm)] = hhdm
+    raw[cmdline_offset:cmdline_offset + len(cmdline)] = cmdline
+    bbpctl.HEADER_STRUCT.pack_into(
+        raw, 0, bbpctl.CAPTURE_MAGIC, 1, 0, bbpctl.HEADER_SIZE, 0, 1, 1,
+        bbpctl.INFO_SIZE, 2, bbpctl.DIRECTORY_ENTRY_SIZE, 0, 0x100000,
+        bbpctl.DIRECTORY_OFFSET, data_offset, len(raw), 0, 0,
+    )
+    bbpctl._pack_checksum(raw, bbpctl.CONTAINER_CHECKSUM_OFFSET)
+    return bytes(raw)
 
 
 if __name__ == "__main__":

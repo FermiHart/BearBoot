@@ -51,7 +51,7 @@ RISC-V QEMU package split (`qemu-system-riscv` on releases where
 
 | Wave | State | Evidence / remaining gate |
 |------|-------|---------------------------|
-| 1 | pending | Real consumer captures are required; no claim is issued from hosted fixtures alone. |
+| 1 | in progress | BBPC writer/anonymizer and old/new C replay harness are implemented with synthetic fixtures. Real TinaLinux/Beyond/SecureBox/Sigilos captures remain the closing gate. |
 | 2 | pending | C/Rust differential harness and ABI-guard mutation fixtures. |
 | 3 | pending | Formal properties and measured resource budgets. |
 | 4 | pending | UEFI verify-only integration and tamper tests. |

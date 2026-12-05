@@ -66,7 +66,8 @@ V2_HEADERS := include/bbp/bbp_v2.h include/bbp/bbp_v2_profile.h bridge/bbp_bridg
 	bbp-stamp-test uefi-ebs-test uefi-elf-test uefi-loader-contract-test \
 	security-collector-test tpm2-response-test tpm2-measure-test \
 	auth-envelope-test auth2-test \
-	rollback-test evidence-check port-inventory-test ports-hosted-check
+	rollback-test evidence-check port-inventory-test ports-hosted-check \
+	handoff-replay-test
 
 .PHONY: release-policy-test pqc-check pqc-tool-test pqc-portability pqc-bench audit-packet crc64-table-check
 
@@ -425,6 +426,9 @@ qemu-uefi: $(UEFI_APP)
 bbpctl-test:
 	$(PYTHON) tests/test_bbpctl.py
 
+handoff-replay-test:
+	$(PYTHON) tests/test_handoff_replay.py
+
 # ---- versioned SDK, extracted onboarding, and no_std Rust parity ------------
 sdk-c-test:
 	$(MAKE) -f sdk/c/Makefile ROOT=. BUILD=$(BUILD)/sdk onboarding
@@ -623,7 +627,7 @@ site-preview: verify-site
 check: abi test v2-test v2-profile-test v2-vectors-test auth-envelope-test \
 	uefi-loader-contract-test security-collector-test tpm2-response-test \
 	auth2-test rollback-test evidence-check \
-	port-inventory-test fuzz importers-test bbpctl-test sdk-check \
+	port-inventory-test fuzz importers-test bbpctl-test handoff-replay-test sdk-check \
 	release-metadata-test release-policy-test pqc-check pqc-portability crc64-table-check verify-site ports-hosted-check
 	@echo "ALL HOST CHECKS PASSED"
 

@@ -55,9 +55,10 @@ struct bbp_kctx {
     bbp_virt_t hhdm_virt_lo;
     bbp_virt_t hhdm_virt_hi;
 
-    /* 1 when bbp_init_bounded() was used: a producer HHDM tag may not replace
-     * the caller's trusted mapping. Nonzero producer offsets require an
-     * explicit consumer hint via bbp_init_ex()/bbp_init_win(). */
+    /* 1 when bbp_init_bounded_strict() was used: a producer HHDM tag may not
+     * replace the caller's trusted mapping. Nonzero producer offsets require
+     * an explicit consumer hint. Legacy bbp_init_bounded() leaves this zero
+     * for BBP v1.1 compatibility. */
     int hhdm_strict;
 };
 
@@ -65,12 +66,26 @@ struct bbp_kctx {
  * containing its tag chain. Unlike bbp_init_win, invalid/empty bounds are an
  * error rather than an opt-out. The context is published to `out` only after
  * INFO validation succeeds. `arena_phys`/`arena_bytes` bound tag framing only;
- * out-of-line blobs have their own overflow/CRC validation. */
+ * out-of-line blobs have their own overflow/CRC validation.
+ *
+ * BBP v1.1 compatibility: when hhdm_hint is zero, a valid nonzero producer
+ * HHDM offset is adopted. Use bbp_init_bounded_strict() when the consumer
+ * already knows the trusted mapping and wants a producer offset to be
+ * rejected unless it matches that hint. */
 bbp_status_t bbp_init_bounded(struct bbp_kctx *out,
                               const struct bbp_info *info,
                               bbp_virt_t hhdm_hint,
                               bbp_phys_t arena_phys,
                               size_t arena_bytes);
+
+/* Strict bounded initializer. A nonzero producer HHDM offset is accepted only
+ * when the caller supplies the same nonzero hhdm_hint; identity (offset zero)
+ * remains valid. The context is failure-atomic like bbp_init_bounded(). */
+bbp_status_t bbp_init_bounded_strict(struct bbp_kctx *out,
+                                     const struct bbp_info *info,
+                                     bbp_virt_t hhdm_hint,
+                                     bbp_phys_t arena_phys,
+                                     size_t arena_bytes);
 
 /* Translate a physical address to a kernel-virtual one using the HHDM
  * offset. Before the offset is known (early boot, identity-mapped) pass

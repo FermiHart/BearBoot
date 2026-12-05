@@ -254,19 +254,20 @@ bbp_status_t bbp_init_ex(struct bbp_kctx *out, const struct bbp_info *info,
     return bbp_init_win(out, info, hhdm_hint, 0, 0);   /* window disabled */
 }
 
-bbp_status_t bbp_init_bounded(struct bbp_kctx *out,
-                              const struct bbp_info *info,
-                              bbp_virt_t hhdm_hint,
-                              bbp_phys_t arena_phys,
-                              size_t arena_bytes)
+static bbp_status_t bbp_init_bounded_common(struct bbp_kctx *out,
+                                            const struct bbp_info *info,
+                                            bbp_virt_t hhdm_hint,
+                                            bbp_phys_t arena_phys,
+                                            size_t arena_bytes,
+                                            int strict_hhdm)
 {
     if (!out || !info) return BBP_ERR_NULL;
     if (arena_phys == 0 || arena_bytes == 0)
         return BBP_ERR_SIZE;
-if ((bbp_phys_t)(uintptr_t)arena_phys != arena_phys ||
+    if ((bbp_phys_t)(uintptr_t)arena_phys != arena_phys ||
         (uint64_t)(uintptr_t)arena_bytes != (uint64_t)arena_bytes)
         return BBP_ERR_SIZE;
-    #if SIZE_MAX > (1ULL << 48)
+#if SIZE_MAX > (1ULL << 48)
     if ((uint64_t)arena_bytes > BBP_MAX_PHYS)
         return BBP_ERR_SIZE;
 #endif
@@ -275,10 +276,34 @@ if ((bbp_phys_t)(uintptr_t)arena_phys != arena_phys ||
 
     struct bbp_kctx candidate;
     bbp_status_t st = bbp_init_common(&candidate, info, hhdm_hint, arena_phys,
-                                    arena_phys + (bbp_phys_t)arena_bytes, 1);
+                                      arena_phys + (bbp_phys_t)arena_bytes,
+                                      strict_hhdm);
     if (st == BBP_OK)
         *out = candidate;
     return st;
+}
+
+bbp_status_t bbp_init_bounded(struct bbp_kctx *out,
+                              const struct bbp_info *info,
+                              bbp_virt_t hhdm_hint,
+                              bbp_phys_t arena_phys,
+                              size_t arena_bytes)
+{
+    /* BBP v1.1 compatibility: a valid producer HHDM tag may supply the
+     * offset when the caller passes hint zero. New integrations that already
+     * know the trusted mapping should use bbp_init_bounded_strict(). */
+    return bbp_init_bounded_common(out, info, hhdm_hint, arena_phys,
+                                   arena_bytes, 0);
+}
+
+bbp_status_t bbp_init_bounded_strict(struct bbp_kctx *out,
+                                     const struct bbp_info *info,
+                                     bbp_virt_t hhdm_hint,
+                                     bbp_phys_t arena_phys,
+                                     size_t arena_bytes)
+{
+    return bbp_init_bounded_common(out, info, hhdm_hint, arena_phys,
+                                   arena_bytes, 1);
 }
 
 bbp_status_t bbp_init(struct bbp_kctx *out, const struct bbp_info *info)

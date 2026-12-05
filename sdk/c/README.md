@@ -38,6 +38,9 @@ do not change the frozen v1.1 ABI and are not covered by a v2 stability promise.
 
 Start with `examples/sdk_roundtrip.c`. A real kernel should call
 `bbp_init_bounded()` with a mapped, immutable physical span for the tag arena.
+New integrations that already know the trusted HHDM mapping should prefer
+`bbp_init_bounded_strict()`; the legacy initializer remains source-compatible
+with BBP v1.1 producer-HHDM adoption.
 Every trailing count must pass through `bbp_tag_array()`, and every out-of-line
 payload must pass through `bbp_verify_blob()` before use.
 

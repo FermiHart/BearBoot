@@ -848,7 +848,13 @@ static void test_hhdm_strict_and_virtual_window(void)
     struct bbp_kctx k;
     CHECK(bbp_init_bounded(&k, info, 0,
                            (bbp_phys_t)(uintptr_t)(arena + sizeof(*info)),
-                           sizeof(arena) - sizeof(*info)) == BBP_ERR_HHDM,
+                           sizeof(arena) - sizeof(*info)) == BBP_OK,
+          "legacy bounded init adopts a valid producer HHDM offset");
+    CHECK(k.hhdm_offset == 0x200000,
+          "legacy bounded init preserves BBP v1.1 HHDM behavior");
+    CHECK(bbp_init_bounded_strict(&k, info, 0,
+                                  (bbp_phys_t)(uintptr_t)(arena + sizeof(*info)),
+                                  sizeof(arena) - sizeof(*info)) == BBP_ERR_HHDM,
           "strict bounded init rejects a nonzero producer HHDM offset");
 
     memset(arena, 0, sizeof(arena));
