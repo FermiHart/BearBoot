@@ -80,7 +80,7 @@ enum {
  * TAG IDENTIFIERS
  *   bits [63:48] = category | bits [47:0] = id within category
  * ======================================================================== */
-#define BBP_TAG_ID(cat, id) (((uint64_t)(cat) << 48) | (uint64_t)(id))
+#define BBP_TAG_ID(cat, id) ((((uint64_t)(cat) & 0xFFFFu) << 48) | ((uint64_t)(id) & 0xFFFFFFFFFFFFu))
 
 /* Categories */
 #define BBP_CAT_CORE       0x0001

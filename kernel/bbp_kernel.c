@@ -48,6 +48,11 @@ static uint64_t bbp_crc_skip(const void *base, size_t len, size_t off)
  * A cyclic or corrupt next_tag chain can never spin the kernel forever. */
 #define BBP_MAX_TAGS 1024u
 
+/* Cumulative tag bytes a single walk may CRC/hand to a callback. A chain of
+ * 1024 tags may otherwise force ~16 GiB of work even though each tag is
+ * individually within the 16 MiB structural limit. */
+#define BBP_MAX_WALK_TAG_BYTES (64u * 1024u * 1024u)
+
 /* A tag is structurally plausible if its size is at least the fixed header
  * and within a sane bound. This MUST pass before we CRC `tag_size` bytes. */
 static int bbp_tag_len_ok(const struct bbp_tag_header *tag)
@@ -80,7 +85,11 @@ static int bbp_address_region_ok(const struct bbp_kctx *k, bbp_phys_t phys,
     if (phys == 0 || len == 0)             return 0;
     if (len > BBP_MAX_PHYS)                return 0;
     if (phys > BBP_MAX_PHYS - len)         return 0;   /* phys+len wrap / OOB */
-    /* Translation must not wrap uintptr_t (e.g. hostile phys + high HHDM). */
+    /* Reject truncation before any uintptr_t arithmetic. On a 32-bit kernel a
+     * 64-bit physical/HHDM address must not silently alias a low address. */
+    if ((bbp_phys_t)(uintptr_t)phys != phys) return 0;
+    if ((bbp_phys_t)(uintptr_t)k->hhdm_offset != k->hhdm_offset) return 0;
+    if (len > (uint64_t)(uintptr_t)-1)     return 0;
     uintptr_t base = (uintptr_t)phys;
     uintptr_t off  = (uintptr_t)k->hhdm_offset;
     if (base > (uintptr_t)-1 - off)        return 0;   /* base+off wrap */
@@ -98,7 +107,33 @@ static int bbp_tag_region_ok(const struct bbp_kctx *k, bbp_phys_t phys,
         if (phys < k->walk_lo || phys >= k->walk_hi) return 0;
         if (len > k->walk_hi - phys) return 0;
     }
+    if (k->hhdm_virt_hi > k->hhdm_virt_lo) {
+        uintptr_t base = (uintptr_t)phys + (uintptr_t)k->hhdm_offset;
+        uintptr_t lo = (uintptr_t)k->hhdm_virt_lo;
+        uintptr_t hi = (uintptr_t)k->hhdm_virt_hi;
+        if (base < lo || base >= hi) return 0;
+        if (len > (uint64_t)(hi - base)) return 0;
+    }
     return 1;
+}
+
+/* Page-aligned, canonical direct-map offset. 0 is valid (identity mapping). */
+static int bbp_hhdm_offset_ok(bbp_virt_t offset)
+{
+    uint64_t top;
+    if ((offset & 7u) != 0) return 0;
+    top = ((uint64_t)offset) >> 48;
+    /* 48-bit canonical sign extension: low mappings stay below bit 47 and
+     * high mappings must have bit 47 set. Checking only the top 16 bits would
+     * otherwise accept non-canonical addresses in the x86 canonical hole. */
+    if (top == 0)      return (offset & (1ULL << 47)) == 0;
+    if (top == 0xffffu) return (offset & (1ULL << 47)) != 0;
+    return 0;
+}
+
+static int bbp_hhdm_offset_page_ok(bbp_virt_t offset)
+{
+    return bbp_hhdm_offset_ok(offset) && (offset & 0xfffu) == 0;
 }
 
 bbp_status_t bbp_verify_header(const struct bbp_header *hdr)
@@ -140,17 +175,31 @@ bbp_status_t bbp_verify_blob(const struct bbp_kctx *k, bbp_phys_t phys,
     return (got == expected_crc) ? BBP_OK : BBP_ERR_TAG_CHECKSUM;
 }
 
-bbp_status_t bbp_init_win(struct bbp_kctx *out, const struct bbp_info *info,
-                          bbp_virt_t hhdm_hint, bbp_phys_t walk_lo,
-                          bbp_phys_t walk_hi)
+
+static bbp_status_t bbp_init_common(struct bbp_kctx *out,
+                                    const struct bbp_info *info,
+                                    bbp_virt_t hhdm_hint,
+                                    bbp_phys_t walk_lo,
+                                    bbp_phys_t walk_hi,
+                                    int strict_hhdm)
 {
+    struct bbp_kctx result;
     if (!out || !info) return BBP_ERR_NULL;
 
-    out->info = info;
-    out->hhdm_offset = hhdm_hint;
-    out->verify_tag_crc = 1;
-    out->walk_lo = walk_lo;    /* set BEFORE the internal HHDM walk below, so */
-    out->walk_hi = walk_hi;    /* even bbp_init's own lookup is window-bounded */
+    result.info = info;
+    result.hhdm_offset = hhdm_hint;
+    result.verify_tag_crc = 1;
+    result.walk_lo = walk_lo;
+    result.walk_hi = walk_hi;
+    result.hhdm_virt_lo = 0;
+    result.hhdm_virt_hi = 0;
+    result.hhdm_strict = strict_hhdm;
+
+    if (hhdm_hint != 0) {
+        if (!bbp_hhdm_offset_ok(hhdm_hint)) return BBP_ERR_HHDM;
+        if (strict_hhdm && !bbp_hhdm_offset_page_ok(hhdm_hint))
+            return BBP_ERR_HHDM;
+    }
 
     if (bbp_memcmp(info->magic, bbp_info_magic, BBP_MAGIC_LEN) != 0)
         return BBP_ERR_MAGIC;
@@ -158,14 +207,13 @@ bbp_status_t bbp_init_win(struct bbp_kctx *out, const struct bbp_info *info,
     if (info->version_major != BBP_VERSION_MAJOR)
         return BBP_ERR_VERSION;
 
-    /* info_size must at least cover the fixed struct and be sane. */
     if (info->info_size < sizeof(struct bbp_info) ||
         info->info_size > (64u * 1024u * 1024u))
         return BBP_ERR_SIZE;
 
     uint64_t want = info->checksum;
     uint64_t got  = bbp_crc_skip(info, sizeof(struct bbp_info),
-                                 offsetof(struct bbp_info, checksum));
+                                  offsetof(struct bbp_info, checksum));
     if (want != got)
         return BBP_ERR_CHECKSUM;
 
@@ -174,13 +222,30 @@ bbp_status_t bbp_init_win(struct bbp_kctx *out, const struct bbp_info *info,
      * can reach the tag list even when it lives outside the identity map.
      * A nonzero consumer hint remains authoritative. In the identity-mapped
      * zero-hint case, a complete HHDM tag supplies the offset for later walks.
-     * This lookup is already window-bounded when the caller supplied one. */
-    const struct bbp_tag_header *t = bbp_find_tag(out, BBP_TAG_HHDM);
+     * This lookup is already window-bounded when the caller supplied one.
+     *
+     * In strict bounded mode a nonzero producer offset is refused: the
+     * consumer must provide the trusted mapping with a nonzero hint, or the
+     * producer may only declare an identity mapping (offset zero). */
+    const struct bbp_tag_header *t = bbp_find_tag(&result, BBP_TAG_HHDM);
     if (hhdm_hint == 0 && t && t->tag_size >= sizeof(struct bbp_tag_hhdm)) {
         const struct bbp_tag_hhdm *h = (const struct bbp_tag_hhdm *)t;
-        out->hhdm_offset = h->offset;
+        if (!bbp_hhdm_offset_page_ok(h->offset)) return BBP_ERR_HHDM;
+        if (strict_hhdm && h->offset != 0) return BBP_ERR_HHDM;
+        result.hhdm_offset = h->offset;
     }
+
+    /* Publish only a complete, validated context. Callers that ignore the
+     * status cannot accidentally consume a half-initialized context. */
+    *out = result;
     return BBP_OK;
+}
+
+bbp_status_t bbp_init_win(struct bbp_kctx *out, const struct bbp_info *info,
+                           bbp_virt_t hhdm_hint, bbp_phys_t walk_lo,
+                           bbp_phys_t walk_hi)
+{
+    return bbp_init_common(out, info, hhdm_hint, walk_lo, walk_hi, 0);
 }
 
 bbp_status_t bbp_init_ex(struct bbp_kctx *out, const struct bbp_info *info,
@@ -198,16 +263,19 @@ bbp_status_t bbp_init_bounded(struct bbp_kctx *out,
     if (!out || !info) return BBP_ERR_NULL;
     if (arena_phys == 0 || arena_bytes == 0)
         return BBP_ERR_SIZE;
-#if SIZE_MAX > (1ULL << 48)
-    if (arena_bytes > BBP_MAX_PHYS)
+if ((bbp_phys_t)(uintptr_t)arena_phys != arena_phys ||
+        (uint64_t)(uintptr_t)arena_bytes != (uint64_t)arena_bytes)
+        return BBP_ERR_SIZE;
+    #if SIZE_MAX > (1ULL << 48)
+    if ((uint64_t)arena_bytes > BBP_MAX_PHYS)
         return BBP_ERR_SIZE;
 #endif
     if (arena_phys > BBP_MAX_PHYS - (bbp_phys_t)arena_bytes)
         return BBP_ERR_SIZE;
 
     struct bbp_kctx candidate;
-    bbp_status_t st = bbp_init_win(&candidate, info, hhdm_hint, arena_phys,
-                                    arena_phys + (bbp_phys_t)arena_bytes);
+    bbp_status_t st = bbp_init_common(&candidate, info, hhdm_hint, arena_phys,
+                                    arena_phys + (bbp_phys_t)arena_bytes, 1);
     if (st == BBP_OK)
         *out = candidate;
     return st;
@@ -223,6 +291,25 @@ bbp_status_t bbp_set_walk_window(struct bbp_kctx *k, bbp_phys_t lo, bbp_phys_t h
     if (!k) return BBP_ERR_NULL;
     k->walk_lo = lo;
     k->walk_hi = hi;
+    return BBP_OK;
+}
+
+bbp_status_t bbp_set_hhdm_window(struct bbp_kctx *k,
+                                 bbp_virt_t lo, bbp_virt_t hi)
+{
+    if (!k) return BBP_ERR_NULL;
+    if ((bbp_virt_t)(uintptr_t)lo != lo ||
+        (bbp_virt_t)(uintptr_t)hi != hi)
+        return BBP_ERR_HHDM;
+    if (hi <= lo) {
+        k->hhdm_virt_lo = 0;
+        k->hhdm_virt_hi = 0;
+        return BBP_OK;
+    }
+    if ((lo & 0xfffu) != 0 || (hi & 0xfffu) != 0)
+        return BBP_ERR_HHDM;
+    k->hhdm_virt_lo = lo;
+    k->hhdm_virt_hi = hi;
     return BBP_OK;
 }
 
@@ -265,15 +352,21 @@ const struct bbp_tag_header *bbp_find_tag(const struct bbp_kctx *k, uint64_t tag
 
     bbp_phys_t cur = k->info->first_tag;
     uint32_t steps = 0;
+    uint64_t crc_bytes = 0;
 
     while (cur && steps++ < BBP_MAX_TAGS) {
         const struct bbp_tag_header *tag;
         if (!bbp_tag_at(k, cur, &tag)) break;   /* hard corruption: stop */
 
         if (tag->tag_id == tag_id) {
-            if (k->verify_tag_crc && !bbp_tag_crc_ok(tag)) {
-                cur = tag->next_tag;            /* corrupt: skip, keep looking */
-                continue;
+            if (k->verify_tag_crc) {
+                if (tag->tag_size > BBP_MAX_WALK_TAG_BYTES - crc_bytes)
+                    break;
+                crc_bytes += tag->tag_size;
+                if (!bbp_tag_crc_ok(tag)) {
+                    cur = tag->next_tag;        /* corrupt: skip, keep looking */
+                    continue;
+                }
             }
             return tag;
         }
@@ -289,10 +382,15 @@ uint32_t bbp_for_each_tag(const struct bbp_kctx *k, bbp_tag_cb cb, void *user)
     bbp_phys_t cur = k->info->first_tag;
     uint32_t n = 0;       /* tags actually delivered to the callback */
     uint32_t steps = 0;   /* iterations, incl. CRC-skipped tags — bounds the loop */
+    uint64_t tag_bytes = 0;
 
     while (cur && steps++ < BBP_MAX_TAGS) {
         const struct bbp_tag_header *tag;
         if (!bbp_tag_at(k, cur, &tag)) break;
+
+        /* Bound cumulative CRC/callback work even when every tag is valid. */
+        if (tag->tag_size > BBP_MAX_WALK_TAG_BYTES - tag_bytes) break;
+        tag_bytes += tag->tag_size;
 
         /* Same integrity contract as bbp_find_tag: a CRC-failed tag is skipped,
          * never handed to the callback. The `steps` guard (not `n`) bounds the
@@ -350,6 +448,7 @@ const char *bbp_strstatus(bbp_status_t s)
     case BBP_ERR_SIZE:         return "implausible info_size";
     case BBP_ERR_CHECKSUM:     return "info CRC64 mismatch";
     case BBP_ERR_TAG_CHECKSUM: return "tag CRC64 mismatch";
+    case BBP_ERR_HHDM:         return "invalid/untrusted HHDM translation";
     default:                   return "unknown";
     }
 }

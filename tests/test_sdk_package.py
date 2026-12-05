@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -43,6 +44,7 @@ C_PACKAGE_FILES = {
     "examples/v2_profile_roundtrip.c",
     "include/bbp/bbp.h",
     "include/bbp/bbp_crc64.h",
+    "include/bbp/bbp_crc64_table.h",
     "include/bbp/bbp_osif.h",
     "include/bbp/bbp_sdk.h",
     "include/bbp/bbp_v2.h",
@@ -238,6 +240,7 @@ class SdkPackageTests(unittest.TestCase):
         self.assertIn(f'#define BBP_SDK_VERSION "{VERSION}"', c_header)
         self.assertIn(f'version = "{VERSION}"', cargo)
 
+    @unittest.skipUnless(shutil.which("cargo"), "cargo is not installed")
     def test_rust_crate_has_an_exact_non_publishable_package(self) -> None:
         crate = ROOT / "sdk/rust/bbp-wire"
         cargo = (crate / "Cargo.toml").read_text(encoding="ascii")

@@ -8,7 +8,9 @@
 #include "../adapter.h"
 #include "../osif.h"
 
-#define ARENA_PHYS 0x02000000ULL
+/* Keep the synthetic direct-map offset positive and non-wrapping, matching
+ * the hardened HHDM contract. */
+#define ARENA_PHYS 0x00100000ULL
 
 static int count_cb(const struct bbp_tag_header *tag, void *user)
 {

@@ -23,7 +23,9 @@ struct mb2_scan {
     size_t mmap_offset;
     uint64_t mmap_count;
     uint32_t mmap_stride;
+    size_t mmap_tag_size;
     uint64_t module_count;
+    size_t modules_tag_size;
     size_t framebuffer_offset;
     struct bbp_import_framebuffer framebuffer;
     size_t acpi_offset;
@@ -67,6 +69,14 @@ static bbp_import_status exact_string(const uint8_t *data, size_t bytes)
     string.data = data;
     string.bytes = bytes;
     return bbp_import_validate_string(string);
+}
+
+static bbp_import_status exact_cmdline(const uint8_t *data, size_t bytes)
+{
+    struct bbp_import_string string;
+    string.data = data;
+    string.bytes = bytes;
+    return bbp_import_validate_cmdline(string);
 }
 
 static bbp_import_status parse_framebuffer(const uint8_t *tag, uint32_t size,
@@ -138,6 +148,7 @@ static bbp_import_status parse_acpi(const uint8_t *rsdp, size_t bytes,
             return BBP_IMPORT_ERR_FRAMING;
         length = 20;
         scan->acpi_xsdt = 0;
+        scan->acpi_version = 0x0100u;
     } else {
         if (bytes < 36 || rsdp[15] < 2)
             return BBP_IMPORT_ERR_FRAMING;
@@ -147,19 +158,24 @@ static bbp_import_status parse_acpi(const uint8_t *rsdp, size_t bytes,
         scan->acpi_xsdt = read_u64(rsdp + 24);
         if (!bbp_import_phys_address_valid(scan->acpi_xsdt, 1))
             return BBP_IMPORT_ERR_RANGE;
+        /* RSDP revision 2+ is ACPI 2.0 or newer; never report the old 0. */
+        scan->acpi_version = (uint16_t)((uint16_t)rsdp[15] << 8);
+        if (scan->acpi_version < 0x0200u)
+            scan->acpi_version = 0x0200u;
     }
     scan->acpi_bytes = length;
     scan->acpi_oem_id = read_u32(rsdp + 9);
-    scan->acpi_version = (uint16_t)((uint16_t)rsdp[15] << 8);
     return BBP_IMPORT_OK;
 }
 
 static bbp_import_status scan_mbi(const struct bbp_multiboot2_snapshot *snapshot,
-                                  struct mb2_scan *scan)
+                                  struct mb2_scan *scan,
+                                  size_t output_capacity)
 {
     const uint8_t *data = (const uint8_t *)snapshot->mbi;
     uint32_t total32;
     size_t offset;
+    uint32_t source_tags = 0;
     int saw_cmdline = 0, saw_mmap = 0, saw_framebuffer = 0;
     int saw_acpi_old = 0, saw_acpi_new = 0;
     size_t old_acpi_offset = 0, old_acpi_bytes = 0;
@@ -177,6 +193,8 @@ static bbp_import_status scan_mbi(const struct bbp_multiboot2_snapshot *snapshot
     if (total32 < 16 || (total32 & 7u) != 0
         || total32 > snapshot->mapped_bytes || read_u32(data + 4) != 0)
         return BBP_IMPORT_ERR_FRAMING;
+    if ((size_t)total32 > BBP_IMPORT_MAX_MB2_SOURCE_BYTES)
+        return BBP_IMPORT_ERR_COUNT;
     bbp_import_memzero(scan, sizeof(*scan));
     scan->data = data;
     scan->total = total32;
@@ -192,6 +210,8 @@ static bbp_import_status scan_mbi(const struct bbp_multiboot2_snapshot *snapshot
         size_t padded;
         if (scan->total - offset < 8)
             return BBP_IMPORT_ERR_FRAMING;
+        if (++source_tags > BBP_IMPORT_MAX_MB2_TAGS)
+            return BBP_IMPORT_ERR_COUNT;
         type = read_u32(data + offset);
         size = read_u32(data + offset + 4);
         if (size < 8 || size > scan->total - offset)
@@ -221,7 +241,10 @@ static bbp_import_status scan_mbi(const struct bbp_multiboot2_snapshot *snapshot
         if (type == MB2_CMDLINE) {
             bbp_import_status status;
             if (saw_cmdline++) return BBP_IMPORT_ERR_DUPLICATE;
-            status = exact_string(data + offset + 8, size - 8u);
+            if ((size_t)(size - 8u) > output_capacity
+                || (size_t)(size - 8u) > BBP_IMPORT_MAX_ARENA)
+                return BBP_IMPORT_ERR_CAPACITY;
+            status = exact_cmdline(data + offset + 8, size - 8u);
             if (status != BBP_IMPORT_OK) return status;
             scan->cmdline_offset = offset + 8;
             scan->cmdline_bytes = size - 8u;
@@ -239,10 +262,15 @@ static bbp_import_status scan_mbi(const struct bbp_multiboot2_snapshot *snapshot
             if (scan->module_count == BBP_IMPORT_U32_MAX)
                 return BBP_IMPORT_ERR_COUNT;
             scan->module_count++;
+            status = bbp_import_array_tag_size(sizeof(struct bbp_tag_modules),
+                scan->module_count, sizeof(struct bbp_module_entry),
+                &scan->modules_tag_size);
+            if (status != BBP_IMPORT_OK) return status;
         } else if (type == MB2_MMAP) {
             uint32_t stride;
             uint32_t version;
             uint64_t count;
+            bbp_import_status status;
             if (saw_mmap++) return BBP_IMPORT_ERR_DUPLICATE;
             if (size < 16) return BBP_IMPORT_ERR_FRAMING;
             stride = read_u32(data + offset + 8);
@@ -253,12 +281,12 @@ static bbp_import_status scan_mbi(const struct bbp_multiboot2_snapshot *snapshot
             count = (size - 16u) / stride;
             if (count == 0 || count > BBP_IMPORT_U32_MAX)
                 return BBP_IMPORT_ERR_COUNT;
-            for (uint64_t i = 0; i < count; i++) {
-                const uint8_t *entry = data + offset + 16 + (size_t)i * stride;
-                if (!bbp_import_phys_range_valid(read_u64(entry),
-                                                  read_u64(entry + 8)))
-                    return BBP_IMPORT_ERR_RANGE;
-            }
+            /* Compute the eventual tag size before validating entries. The
+             * entry walk is done only after the complete plan fits. */
+            status = bbp_import_array_tag_size(
+                sizeof(struct bbp_tag_memory_map), count,
+                sizeof(struct bbp_memory_entry), &scan->mmap_tag_size);
+            if (status != BBP_IMPORT_OK) return status;
             scan->mmap_offset = offset;
             scan->mmap_count = count;
             scan->mmap_stride = stride;
@@ -292,6 +320,18 @@ static bbp_import_status scan_mbi(const struct bbp_multiboot2_snapshot *snapshot
         offset += padded;
     }
     return BBP_IMPORT_ERR_FRAMING; /* a valid MBI returns at its end tag */
+}
+
+static bbp_import_status validate_mmap_entries(const struct mb2_scan *scan)
+{
+    const uint8_t *entries = scan->data + scan->mmap_offset + 16;
+    for (uint64_t i = 0; i < scan->mmap_count; i++) {
+        const uint8_t *entry = entries + (size_t)i * scan->mmap_stride;
+        if (!bbp_import_phys_range_valid(read_u64(entry),
+                                          read_u64(entry + 8)))
+            return BBP_IMPORT_ERR_RANGE;
+    }
+    return BBP_IMPORT_OK;
 }
 
 static uint32_t mb2_memory_type(uint32_t type)
@@ -449,8 +489,6 @@ bbp_import_status bbp_import_multiboot2(struct bbp_builder *builder,
     struct bbp_import_plan plan;
     struct mb2_scan scan;
     bbp_import_status status;
-    size_t mmap_size = 0;
-    size_t modules_size = 0;
     const uint64_t sideband = BBP_IMPORT_HAS_HHDM
                             | BBP_IMPORT_HAS_KERNEL_ADDRESS;
 
@@ -463,26 +501,18 @@ bbp_import_status bbp_import_multiboot2(struct bbp_builder *builder,
         return BBP_IMPORT_ERR_FLAGS;
     status = bbp_import_plan_begin(builder, &plan);
     if (status != BBP_IMPORT_OK) return status;
+    if ((snapshot->present & BBP_IMPORT_HAS_HHDM) != 0
+        && !bbp_import_hhdm_offset_valid(snapshot->hhdm_offset))
+        return BBP_IMPORT_ERR_RANGE;
     if (bbp_import_ranges_overlap(snapshot->mbi, snapshot->mapped_bytes,
                                   builder->arena, builder->capacity))
         return BBP_IMPORT_ERR_RANGE;
-    status = scan_mbi(snapshot, &scan);
+    status = scan_mbi(snapshot, &scan, builder->capacity);
     if (status != BBP_IMPORT_OK) return status;
     if ((snapshot->present & BBP_IMPORT_HAS_KERNEL_ADDRESS) != 0
         && (!bbp_import_phys_address_valid(snapshot->kernel_physical_base, 1)
             || snapshot->kernel_virtual_base == 0))
         return BBP_IMPORT_ERR_RANGE;
-
-    if (scan.mmap_offset != BBP_IMPORT_SIZE_MAX) {
-        status = bbp_import_array_tag_size(sizeof(struct bbp_tag_memory_map),
-            scan.mmap_count, sizeof(struct bbp_memory_entry), &mmap_size);
-        if (status != BBP_IMPORT_OK) return status;
-    }
-    if (scan.module_count != 0) {
-        status = bbp_import_array_tag_size(sizeof(struct bbp_tag_modules),
-            scan.module_count, sizeof(struct bbp_module_entry), &modules_size);
-        if (status != BBP_IMPORT_OK) return status;
-    }
 
 #define PLAN(bytes) do { \
     status = bbp_import_plan_tag(builder, &plan, (bytes)); \
@@ -490,7 +520,7 @@ bbp_import_status bbp_import_multiboot2(struct bbp_builder *builder,
 } while (0)
     if ((snapshot->present & BBP_IMPORT_HAS_HHDM) != 0)
         PLAN(sizeof(struct bbp_tag_hhdm));
-    if (scan.mmap_offset != BBP_IMPORT_SIZE_MAX) PLAN(mmap_size);
+    if (scan.mmap_offset != BBP_IMPORT_SIZE_MAX) PLAN(scan.mmap_tag_size);
     if ((snapshot->present & BBP_IMPORT_HAS_KERNEL_ADDRESS) != 0)
         PLAN(sizeof(struct bbp_tag_kernel_address));
     if (scan.cmdline_offset != BBP_IMPORT_SIZE_MAX) {
@@ -498,7 +528,7 @@ bbp_import_status bbp_import_multiboot2(struct bbp_builder *builder,
         if (status != BBP_IMPORT_OK) return status;
         PLAN(sizeof(struct bbp_tag_cmdline));
     }
-    if (scan.module_count != 0) PLAN(modules_size);
+    if (scan.module_count != 0) PLAN(scan.modules_tag_size);
     if (scan.framebuffer_offset != BBP_IMPORT_SIZE_MAX)
         PLAN(sizeof(struct bbp_tag_framebuffer)
              + sizeof(struct bbp_display_info));
@@ -509,16 +539,22 @@ bbp_import_status bbp_import_multiboot2(struct bbp_builder *builder,
     }
 #undef PLAN
 
+    /* All sizes are known and the full plan fits; only now walk mmap entries. */
+    if (scan.mmap_offset != BBP_IMPORT_SIZE_MAX) {
+        status = validate_mmap_entries(&scan);
+        if (status != BBP_IMPORT_OK) return status;
+    }
+
     if ((snapshot->present & BBP_IMPORT_HAS_HHDM) != 0)
         emit_hhdm(builder, snapshot->hhdm_offset);
     if (scan.mmap_offset != BBP_IMPORT_SIZE_MAX)
-        emit_memory_map(builder, &scan, mmap_size);
+        emit_memory_map(builder, &scan, scan.mmap_tag_size);
     if ((snapshot->present & BBP_IMPORT_HAS_KERNEL_ADDRESS) != 0)
         emit_kernel_address(builder, snapshot);
     if (scan.cmdline_offset != BBP_IMPORT_SIZE_MAX)
         emit_cmdline(builder, &scan);
     if (scan.module_count != 0)
-        emit_modules(builder, &scan, modules_size);
+        emit_modules(builder, &scan, scan.modules_tag_size);
     if (scan.framebuffer_offset != BBP_IMPORT_SIZE_MAX)
         emit_framebuffer(builder, &scan.framebuffer);
     if (scan.acpi_offset != BBP_IMPORT_SIZE_MAX)
