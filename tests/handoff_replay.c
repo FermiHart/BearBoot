@@ -18,6 +18,10 @@
 
 #include "bbp_kernel.h"
 
+#ifndef MAP_FIXED_NOREPLACE
+#define MAP_FIXED_NOREPLACE MAP_FIXED
+#endif
+
 #define REPLAY_MAGIC "BBPRPL01"
 #define REPLAY_HEADER_SIZE 80u
 #define REPLAY_ENTRY_SIZE 32u
