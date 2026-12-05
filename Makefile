@@ -623,7 +623,7 @@ check: abi test v2-test v2-profile-test v2-vectors-test auth-envelope-test \
 	uefi-loader-contract-test security-collector-test tpm2-response-test \
 	auth2-test rollback-test evidence-check \
 	port-inventory-test fuzz importers-test bbpctl-test sdk-check \
-release-metadata-test release-policy-test pqc-check crc64-table-check verify-site
+	release-metadata-test release-policy-test pqc-check crc64-table-check verify-site
 	@echo "ALL HOST CHECKS PASSED"
 
 pqc-check:
@@ -634,7 +634,6 @@ crc64-table-check:
 	$(PYTHON) tools/gen_crc64_table.py $(BUILD)/bbp_crc64_table.h
 	cmp include/bbp/bbp_crc64_table.h $(BUILD)/bbp_crc64_table.h
 	@echo "CRC64 table matches generator"
->>>>>>> fix/core-hardening
 
 # ---- compile-check every OS port against the frozen core -------------------
 ports-check:
