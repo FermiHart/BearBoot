@@ -10,7 +10,9 @@ session; the harness exposes no writable sidebar TODO API.
 - SecureBox validation uses the managed BEmu DEV-LAB/KVM harnesses, never QEMU
   as a substitute. Take a clean snapshot before boot/runtime changes and run
   `bmake -C bemu test`. If `/dev/kvm` is unavailable, record the execution as
-  blocked; hosted tests and Bear compilation are not a BEmu PASS.
+  blocked; hosted tests and Bear compilation are not a BEmu PASS. The managed
+  QEMU/TCG native-session lane may validate the native kernel/Jash/catalog path
+  independently, but its evidence never closes the BEmu/KVM gate.
 - The owner pulls released BearBoot revisions into TinaLinux, Beyond and
   Sigilos and performs those system-level validations.
 - Existing deployments are production regression inputs, not disposable test
@@ -48,21 +50,23 @@ session; the harness exposes no writable sidebar TODO API.
 
 ## Current gate
 
-The consolidation PR #9 must first pass the corrected CI, including the Ubuntu
-RISC-V QEMU package split (`qemu-system-riscv` on releases where
-`qemu-system-misc` no longer ships `qemu-system-riscv64`).
+PR #9 is merged into `main` with all CI checks green. The next Wave 1 gate is
+real TinaLinux/Beyond/SecureBox/Sigilos handoff captures; Wave 2 still needs the
+permanent hostile corpus and broader differential coverage. SecureBox managed
+QEMU/TCG native-session validation is a separate, passing lane and does not
+close the BEmu/KVM gate.
 
 ## Evidence log
 
 | Wave | State | Evidence / remaining gate |
 |------|-------|---------------------------|
 | 1 | in progress | BBPC writer, `capture pack`, deterministic anonymizer, old/new C parser replay and byte-identical builder replay are implemented with synthetic fixtures. Real TinaLinux/Beyond/SecureBox/Sigilos captures remain the closing gate. |
-| 2 | pending | C/Rust differential harness and ABI-guard mutation fixtures. |
+| 2 | in progress | ABI guard mutation tests and C/Rust differential replay over deterministic mutations pass; permanent hostile corpus and broader differential coverage remain. |
 | 3 | pending | Formal properties and measured resource budgets. |
 | 4 | pending | UEFI verify-only integration and tamper tests. |
 | 5 | pending | TPM/power-failure matrix. |
 | 6 | pending | Fault-injection and secret-path evidence. |
-| 7 | blocked in this workspace | `/dev/kvm` and `bmake` are unavailable here, so no BEmu PASS is claimed. Prepare the SecureBox candidate and run `bmake -C bemu test` on a KVM-capable host; owner validation for TinaLinux, Beyond and Sigilos. |
+| 7 | blocked for BEmu/KVM | `/dev/kvm` and `bmake` are unavailable here, so no BEmu PASS is claimed. Managed QEMU/TCG native sessions now pass all 17 selected cases (platform, entropy refusal, workers, lifecycle, restart/revoke, quotas, measurement and operator demo) with stable source/image identities; this separate lane does not close BEmu/KVM. Prepare the SecureBox candidate and run `bmake -C bemu test` on a KVM-capable host; owner validation for TinaLinux, Beyond and Sigilos remains required. |
 | 8 | pending | Independent rebuild and provenance verification. |
 | 9 | pending | External integrator dry run. |
 | 10 | pending | Final release candidate and external-audit handoff. |
