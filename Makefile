@@ -67,7 +67,7 @@ V2_HEADERS := include/bbp/bbp_v2.h include/bbp/bbp_v2_profile.h bridge/bbp_bridg
 	auth-envelope-test auth2-test \
 	rollback-test evidence-check port-inventory-test ports-hosted-check
 
-.PHONY: release-policy-test
+.PHONY: release-policy-test pqc-check
 
 all: test freestanding
 
@@ -610,8 +610,11 @@ check: abi test v2-test v2-profile-test v2-vectors-test auth-envelope-test \
 	uefi-loader-contract-test security-collector-test tpm2-response-test \
 	auth2-test rollback-test evidence-check \
 	port-inventory-test fuzz importers-test bbpctl-test sdk-check \
-	release-metadata-test release-policy-test verify-site
+	release-metadata-test release-policy-test pqc-check verify-site
 	@echo "ALL HOST CHECKS PASSED"
+
+pqc-check:
+	$(MAKE) -C experimental/pqc check
 
 # ---- compile-check every OS port against the frozen core -------------------
 ports-check:

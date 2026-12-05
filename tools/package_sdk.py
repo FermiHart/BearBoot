@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Build reproducible, allowlisted BearBoot SDK development archives."""
 
+from __future__ import annotations
+
 import argparse
 import gzip
 import hashlib
@@ -17,12 +19,46 @@ import tarfile
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = (ROOT / "sdk" / "VERSION").read_text(encoding="ascii").strip()
 WIRE_VERSION = "1.1"
+PQC_ROOT = "experimental/pqc"
 MAX_SOURCE_DATE_EPOCH = (1 << 32) - 1
 MAX_VERSION_LENGTH = 32
 VERSION_PATTERN = re.compile(
     r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
     r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
 )
+
+PQC_VERIFY_FILES = {
+    "pqc/adapter/bbp_pqc_adapter.c": "adapters/pqc_bbp/bbp_pqc_adapter.c",
+    "pqc/adapter/bbp_pqc_adapter.h": "adapters/pqc_bbp/bbp_pqc_adapter.h",
+    "pqc/include/pqc/ed25519.h": f"{PQC_ROOT}/include/pqc/ed25519.h",
+    "pqc/include/pqc/envelope.h": f"{PQC_ROOT}/include/pqc/envelope.h",
+    "pqc/include/pqc/mldsa.h": f"{PQC_ROOT}/include/pqc/mldsa.h",
+    "pqc/include/pqc/pqc.h": f"{PQC_ROOT}/include/pqc/pqc.h",
+    "pqc/include/pqc/sha3.h": f"{PQC_ROOT}/include/pqc/sha3.h",
+    "pqc/include/pqc/sha512.h": f"{PQC_ROOT}/include/pqc/sha512.h",
+    "pqc/src/ed25519.c": f"{PQC_ROOT}/src/ed25519.c",
+    "pqc/src/envelope.c": f"{PQC_ROOT}/src/envelope.c",
+    "pqc/src/mldsa.c": f"{PQC_ROOT}/src/mldsa.c",
+    "pqc/src/mldsa_internal.h": f"{PQC_ROOT}/src/mldsa_internal.h",
+    "pqc/src/mldsa_zetas.h": f"{PQC_ROOT}/src/mldsa_zetas.h",
+    "pqc/src/pqc_meta.c": f"{PQC_ROOT}/src/pqc_meta.c",
+    "pqc/src/sha3.c": f"{PQC_ROOT}/src/sha3.c",
+    "pqc/src/sha512.c": f"{PQC_ROOT}/src/sha512.c",
+}
+
+PQC_SIGN_FILES = {
+    "pqc/include/pqc/mldsa_sign.h": f"{PQC_ROOT}/include/pqc/mldsa_sign.h",
+    "pqc/src/ed25519_sign.c": f"{PQC_ROOT}/src/ed25519_sign.c",
+    "pqc/src/envelope_sign.c": f"{PQC_ROOT}/src/envelope_sign.c",
+    "pqc/src/mldsa_sign.c": f"{PQC_ROOT}/src/mldsa_sign.c",
+    "pqc/src/mldsa_sign_impl.inc": f"{PQC_ROOT}/src/mldsa_sign_impl.inc",
+}
+
+PQC_HOST_FILES = {
+    "pqc/tools/pqc_envelope_tool.c": f"{PQC_ROOT}/tools/pqc_envelope_tool.c",
+    "pqc/tools/README.md": f"{PQC_ROOT}/tools/README.md",
+}
+
 
 C_SDK_FILES = {
     "LICENSE": "LICENSE",
@@ -54,10 +90,13 @@ C_SDK_FILES = {
     "bootloader/bbp_import_uefi.c": "bootloader/bbp_import_uefi.c",
     "examples/sdk_roundtrip.c": "examples/sdk_roundtrip.c",
     "examples/v2_profile_roundtrip.c": "examples/v2_profile_roundtrip.c",
+    "examples/pqc_verify_smoke.c": "sdk/c/examples/pqc_verify_smoke.c",
+    "examples/pqc_verify_smoke_vector.h": "sdk/c/examples/pqc_verify_smoke_vector.h",
     "tests/vectors/bbp-v2-profile0-auth-v1.json": "tests/vectors/bbp-v2-profile0-auth-v1.json",
     "v2/bbp_v2.c": "v2/bbp_v2.c",
     "v2/bbp_v2_auth.c": "v2/bbp_v2_auth.c",
     "v2/bbp_v2_profile.c": "v2/bbp_v2_profile.c",
+    **PQC_VERIFY_FILES,
 }
 
 HOST_FILES = {
@@ -73,6 +112,9 @@ HOST_FILES = {
     "docs/rfc/0002-bbp-v2-profile-0.md": "docs/rfc/0002-bbp-v2-profile-0.md",
     "docs/rfc/0003-bbp-v2-auth-envelope.md": "docs/rfc/0003-bbp-v2-auth-envelope.md",
     "tests/vectors/bbp-v2-profile0-auth-v1.json": "tests/vectors/bbp-v2-profile0-auth-v1.json",
+    **PQC_VERIFY_FILES,
+    **PQC_SIGN_FILES,
+    **PQC_HOST_FILES,
 }
 
 

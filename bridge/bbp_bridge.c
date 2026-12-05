@@ -214,6 +214,7 @@ bbp_v2_status_t bbp_v2_from_v1(
     const uint8_t *info;
     uint32_t tag_count, external_count = 0, i;
     uint64_t current;
+    uint64_t chain_bytes = 0;
     size_t built = 0;
     bbp_v2_status_t status;
     struct bbp_v2_bridge_report candidate;
@@ -273,6 +274,11 @@ bbp_v2_status_t bbp_v2_from_v1(
         if (size < sizeof(struct bbp_tag_header) || size > V1_MAX_TAG_SIZE)
             return BBP_V2_ERR_SOURCE;
         if (size > V1_MAX_PHYS - current) return BBP_V2_ERR_SOURCE;
+        /* Bound cumulative mapping/CRC work before touching the full tag.
+         * Without this, 1023 tags of 16 MiB can force ~16 GiB of work. */
+        if (chain_bytes + sizeof(header) + size > V1_MAX_INFO_SIZE)
+            return BBP_V2_ERR_SOURCE;
+        chain_bytes += sizeof(header) + size;
         for (j = 0; j < i; j++) {
             uint64_t prior = workspace->visited[j];
             uint64_t prior_size = workspace->entries[j + 1u].size;

@@ -7,6 +7,7 @@ import os
 import struct
 import tempfile
 import fcntl
+from pathlib import Path
 
 MAGIC = b"BBP2AUTH"
 HEADER = struct.Struct("<8sHHIQQ16s32s")
@@ -201,9 +202,13 @@ def verify_and_commit(envelope, keys, state_path, policy=None):
             raise EnvelopeError("policy rejected envelope")
         state = {"version": STATE_VERSION, "highest_rollback": rollback,
                  "accepted_key": identity}
-        fd, temporary = tempfile.mkstemp(prefix=".bbp-v2-state-", dir=directory)
+        fd = -1
+        temporary = None
         try:
+            fd, temporary_name = tempfile.mkstemp(prefix=".bbp-v2-state-", dir=directory)
+            temporary = Path(temporary_name)
             with os.fdopen(fd, "w", encoding="ascii") as destination:
+                fd = -1
                 json.dump(state, destination, sort_keys=True)
                 destination.write("\n")
                 destination.flush()
@@ -216,8 +221,13 @@ def verify_and_commit(envelope, keys, state_path, policy=None):
             finally:
                 os.close(directory_fd)
         finally:
-            if os.path.exists(temporary):
-                os.unlink(temporary)
+            if fd >= 0:
+                os.close(fd)
+            if temporary is not None:
+                try:
+                    temporary.unlink()
+                except FileNotFoundError:
+                    pass
     finally:
         os.close(lock_fd)
     return payload
