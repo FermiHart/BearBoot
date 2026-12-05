@@ -11,6 +11,7 @@
 
 mod auth;
 mod crc;
+mod pqc;
 mod refs;
 mod v2;
 mod wire;
@@ -20,6 +21,13 @@ pub use auth::{
     V2_AUTH_KEY_ID_SIZE, V2_AUTH_MAGIC, V2_AUTH_TAG_SIZE, V2_AUTH_VERSION,
 };
 pub use crc::{crc64, crc64_finalize, crc64_init, crc64_update, Crc64};
+pub use pqc::{
+    PqcEnvelopeRef, PqcError, PqcKeyRef, PqcSignatureRef, PQC_ALG_ED25519, PQC_ALG_ML_DSA_44,
+    PQC_ALG_ML_DSA_65, PQC_ALG_ML_DSA_87, PQC_HEADER_SIZE, PQC_KEY_ENTRY_SIZE, PQC_KEY_ID_SIZE,
+    PQC_MAGIC, PQC_MAX_CONTEXT, PQC_MAX_PAYLOAD, PQC_SIGNATURE_ENTRY_SIZE,
+    PQC_SUITE_ED25519_ML_DSA_44, PQC_SUITE_ED25519_ML_DSA_65, PQC_SUITE_ED25519_ML_DSA_87,
+    PQC_SUITE_ML_DSA_44, PQC_SUITE_ML_DSA_65, PQC_SUITE_ML_DSA_87, PQC_VERSION,
+};
 pub use refs::{
     trailing_record_count, verify_blob, BlobPolicy, BlobVerification, HeaderRef, InfoRef, TagRef,
     ValidationError,

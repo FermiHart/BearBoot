@@ -53,6 +53,26 @@ You keep your bootloader. You gain an integrity-checked, portable handoff.
 
 ---
 
+## Sovereign post-quantum authentication
+
+`crypto/pqc/` implements FIPS 202, FIPS 204 and RFC 8032 in authorial,
+freestanding C: SHA-3/SHAKE, SHA-512, ML-DSA-44/65/87 and Ed25519, with no
+OpenSSL, liboqs, BearSSL or other third-party cryptography in the production
+path. A versioned authenticated envelope (RFC 0005) binds algorithm IDs,
+variable key/signature extents, context, rollback and an exact payload.
+
+Pure ML-DSA and conjunctive Ed25519 + ML-DSA suites are supported. A hybrid
+suite verifies every proof; removing either proof or downgrading to a pure
+suite fails. The BBP evidence adapter binds an authenticated payload to the
+exact canonical stream produced by a consumer-validated handoff. Host key
+generation/signing are separate from the verify-only boot surface.
+
+This is an experimental authentication foundation, not a production boot
+path, key ceremony, independent audit or physical-hardware claim. Run
+`make pqc-check` and see `crypto/pqc/README.md` for the current gates.
+
+---
+
 ## Proven today: four OS integrations
 
 BBP is not a paper ABI. The frozen wire ABI is wired into four different kernels
@@ -177,7 +197,9 @@ Tree in A1, then re-enters the BearBoot consumer with INFO in A0. Like the
 AArch64 target, it is a bounded machine proof, not an OS port or loader.
 
 `tools/bbpctl.py` inspects and verifies host-only `.bbpc` v1 captures and emits
-the same canonical evidence stream as the core. BBPC is an archival/test
+the same canonical evidence stream as the core. `bbpctl anonymize` produces a
+deterministic shareable capture with identity-bearing INFO/tag payloads zeroed
+while preserving structure, sizes and chain topology. BBPC is an archival/test
 container, not a boot handoff or preview of the future BBP v2 wire format. See
 `docs/bbpc-v1.md`.
 
@@ -249,7 +271,8 @@ make test             # hosted: "bbp: tinalinux adapter ok, 5 tags … PASS"
    of tags in an arena, sealing CRC-64 on each tag and on the info.
 3. Control reaches the kernel entry with the **physical** info pointer in
    RDI (x86_64) / X0 (AArch64) / A0 (RISC-V).
-4. The kernel calls `bbp_init_bounded()` with its mapped tag arena → validates
+4. The kernel calls `bbp_init_bounded()` (or `bbp_init_bounded_strict()` for
+   new trusted-mapping deployments) with its mapped tag arena → validates
    magic, version, size and CRC before a bounded HHDM/tag walk.
 5. The kernel calls `bbp_find_tag(&k, BBP_TAG_*)` — corrupt tags fail CRC and are
    treated as absent; a forged length can never drive an out-of-bounds read.

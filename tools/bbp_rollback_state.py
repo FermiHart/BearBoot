@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Durable A/B journal for the experimental BBP boot-generation model."""
 
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -285,6 +287,7 @@ class RollbackJournal:
         try:
             os.fchmod(fd, 0o600)
             with os.fdopen(fd, "wb") as destination:
+                fd = -1
                 destination.write(data)
                 destination.flush()
                 os.fsync(destination.fileno())

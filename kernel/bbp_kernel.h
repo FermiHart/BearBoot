@@ -23,6 +23,7 @@ typedef enum {
     BBP_ERR_SIZE,            /* info_size implausible */
     BBP_ERR_CHECKSUM,        /* CRC64 mismatch */
     BBP_ERR_TAG_CHECKSUM,    /* a tag failed CRC during iteration */
+    BBP_ERR_HHDM,            /* invalid/untrusted HHDM translation */
 } bbp_status_t;
 
 /* Opaque-ish context the kernel keeps after a successful handoff. */
@@ -44,18 +45,47 @@ struct bbp_kctx {
      * bbp_set_walk_window() AFTER bbp_init/bbp_init_ex. */
     bbp_phys_t walk_lo;
     bbp_phys_t walk_hi;
+
+    /* OPTIONAL virtual direct-map window for tag translation. When
+     * hhdm_virt_hi > hhdm_virt_lo, every tag header/body translated through
+     * hhdm_offset must lie fully inside this virtual range. This complements
+     * the physical walk window: physical bounds alone cannot prove that a
+     * producer-supplied HHDM offset points into mapped RAM. Set with
+     * bbp_set_hhdm_window(). 0/0 disables the virtual check. */
+    bbp_virt_t hhdm_virt_lo;
+    bbp_virt_t hhdm_virt_hi;
+
+    /* 1 when bbp_init_bounded_strict() was used: a producer HHDM tag may not
+     * replace the caller's trusted mapping. Nonzero producer offsets require
+     * an explicit consumer hint. Legacy bbp_init_bounded() leaves this zero
+     * for BBP v1.1 compatibility. */
+    int hhdm_strict;
 };
 
 /* Preferred initializer for a consumer that knows the mapped physical span
  * containing its tag chain. Unlike bbp_init_win, invalid/empty bounds are an
  * error rather than an opt-out. The context is published to `out` only after
  * INFO validation succeeds. `arena_phys`/`arena_bytes` bound tag framing only;
- * out-of-line blobs have their own overflow/CRC validation. */
+ * out-of-line blobs have their own overflow/CRC validation.
+ *
+ * BBP v1.1 compatibility: when hhdm_hint is zero, a valid nonzero producer
+ * HHDM offset is adopted. Use bbp_init_bounded_strict() when the consumer
+ * already knows the trusted mapping and wants a producer offset to be
+ * rejected unless it matches that hint. */
 bbp_status_t bbp_init_bounded(struct bbp_kctx *out,
                               const struct bbp_info *info,
                               bbp_virt_t hhdm_hint,
                               bbp_phys_t arena_phys,
                               size_t arena_bytes);
+
+/* Strict bounded initializer. A nonzero producer HHDM offset is accepted only
+ * when the caller supplies the same nonzero hhdm_hint; identity (offset zero)
+ * remains valid. The context is failure-atomic like bbp_init_bounded(). */
+bbp_status_t bbp_init_bounded_strict(struct bbp_kctx *out,
+                                     const struct bbp_info *info,
+                                     bbp_virt_t hhdm_hint,
+                                     bbp_phys_t arena_phys,
+                                     size_t arena_bytes);
 
 /* Translate a physical address to a kernel-virtual one using the HHDM
  * offset. Before the offset is known (early boot, identity-mapped) pass
@@ -63,12 +93,20 @@ bbp_status_t bbp_init_bounded(struct bbp_kctx *out,
 static inline void *bbp_phys_to_virt(const struct bbp_kctx *k, bbp_phys_t p)
 {
     if (p == 0) return (void *)0;
+    /* Never truncate a 64-bit physical/HHDM address to a 32-bit pointer. */
+    if ((bbp_phys_t)(uintptr_t)p != p) return (void *)0;
+    if ((bbp_phys_t)(uintptr_t)k->hhdm_offset != k->hhdm_offset)
+        return (void *)0;
+    if (p > (bbp_phys_t)(uintptr_t)-1 - k->hhdm_offset)
+        return (void *)0;
     return (void *)(uintptr_t)(p + k->hhdm_offset);
 }
 
 /* Validate the handoff structure (magic, version, size, CRC64).
  * `info` is the pointer the bootloader put in RDI/X0/A0. On BBP_OK, `out`
- * is initialized with hhdm_offset taken from the HHDM tag if present. */
+ * is initialized with hhdm_offset taken from the HHDM tag if present.
+ * All initializers publish `out` only on success; a failed call leaves the
+ * caller's context byte-for-byte untouched. */
 bbp_status_t bbp_init(struct bbp_kctx *out, const struct bbp_info *info);
 
 /* Find the first tag with the given UUID. Returns NULL if absent.
@@ -101,6 +139,8 @@ static inline const void *bbp_tag_array(const struct bbp_tag_header *tag,
                                         uint32_t claimed, uint32_t *out_count)
 {
     uint32_t fit = 0;
+    if (out_count) *out_count = 0;
+    if (!tag || tag->tag_size < fixed_size) return (const void *)0;
     if (elem_size && tag->tag_size > fixed_size) {
         size_t room = (size_t)tag->tag_size - fixed_size;
         size_t n = room / elem_size;
@@ -158,6 +198,14 @@ bbp_status_t bbp_init_win(struct bbp_kctx *out, const struct bbp_info *info,
  * RAM and fault on dereference). Passing lo>=hi (e.g. 0,0) disables the window.
  * Returns BBP_ERR_NULL on a NULL ctx, else BBP_OK. */
 bbp_status_t bbp_set_walk_window(struct bbp_kctx *k, bbp_phys_t lo, bbp_phys_t hi);
+
+/* Restrict tag translation to a known virtual direct-map window. This is the
+ * virtual counterpart of bbp_set_walk_window(): when hi > lo, every tag
+ * header/body translated through hhdm_offset must fit in [lo, hi). Pass
+ * lo >= hi to disable. Returns BBP_ERR_NULL on NULL ctx, BBP_ERR_HHDM on
+ * misaligned bounds, else BBP_OK. */
+bbp_status_t bbp_set_hhdm_window(struct bbp_kctx *k,
+                                 bbp_virt_t lo, bbp_virt_t hi);
 
 /* ── BOOT EVIDENCE (SDK 1.2) ─────────────────────────────────────────
  * Feed the canonical validated handoff stream — a domain separator, the fixed

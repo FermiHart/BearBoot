@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#include <stdlib.h>
 
 #include <bbp/bbp.h>
 #include <bbp/bbp_crc64.h>
@@ -82,6 +83,58 @@ static void test_planner_limits(void)
                               sizeof(struct bbp_tag_acpi))
           == BBP_IMPORT_ERR_COUNT,
           "import planner cannot exceed the consumer walk ceiling");
+
+    {
+        size_t tag_size = 0;
+        struct bbp_import_plan before_plan;
+        plan.used = 0;
+        plan.tag_count = 0;
+        before_plan = plan;
+        CHECK(bbp_import_preflight_array_tag(&fixture.builder, &plan,
+                  sizeof(struct bbp_tag_memory_map), 2,
+                  sizeof(struct bbp_memory_entry), &tag_size)
+              == BBP_IMPORT_OK
+              && tag_size == sizeof(struct bbp_tag_memory_map)
+                            + 2u * sizeof(struct bbp_memory_entry),
+              "array preflight computes the complete tag size");
+        CHECK(plan.used == before_plan.used
+              && plan.tag_count == before_plan.tag_count,
+              "array preflight leaves the caller plan untouched");
+        fixture.builder.capacity = 64;
+        CHECK(bbp_import_preflight_array_tag(&fixture.builder, &plan,
+                  sizeof(struct bbp_tag_memory_map), 2,
+                  sizeof(struct bbp_memory_entry), &tag_size)
+              == BBP_IMPORT_ERR_CAPACITY,
+              "array preflight rejects unplannable capacity");
+    }
+}
+
+static void test_import_common(void)
+{
+    uint8_t span[16] = {0};
+    static const uint8_t empty[] = "";
+    struct bbp_import_string string;
+    string.data = empty;
+    string.bytes = sizeof(empty);
+    CHECK(bbp_import_ranges_overlap(span + 4, 0, span, sizeof(span)) == 0,
+          "empty left range is disjoint even inside a non-empty range");
+    CHECK(bbp_import_ranges_overlap(span, sizeof(span), span + 4, 0) == 0,
+          "empty right range is disjoint even inside a non-empty range");
+    CHECK(bbp_import_ranges_overlap(span, 0, span, 0) == 0,
+          "two empty ranges at one address are disjoint");
+    CHECK(bbp_import_validate_string(string) == BBP_IMPORT_OK,
+          "generic string validation still permits an empty string");
+    CHECK(bbp_import_validate_cmdline(string) == BBP_IMPORT_ERR_STRING,
+          "command-line validation rejects a zero-length payload");
+    CHECK(bbp_import_hhdm_offset_valid(0)
+          && bbp_import_hhdm_offset_valid(0xffff800000000000ULL),
+          "HHDM validator accepts identity and canonical high mappings");
+    CHECK(!bbp_import_hhdm_offset_valid(0x1001)
+          && !bbp_import_hhdm_offset_valid(0x0001000000000000ULL),
+          "HHDM validator rejects misaligned and non-canonical offsets");
+    CHECK(!bbp_import_hhdm_offset_valid(0x0000800000000000ULL)
+          && !bbp_import_hhdm_offset_valid(0xffff000000000000ULL),
+          "HHDM validator rejects offsets in the canonical hole");
 }
 
 static void test_limine(void)
@@ -171,6 +224,29 @@ static void test_limine(void)
               "Limine failure leaves builder and arena byte-identical");
 
         fixture_init(&fixture);
+        snapshot.cpu_count = BBP_IMPORT_MAX_SMP_CPUS + 1u;
+        snapshot.bsp_apic_id = 3;
+        before = fixture.builder;
+        memcpy(arena_before, fixture_arena(&fixture), ARENA_BYTES);
+        CHECK(bbp_import_limine(&fixture.builder, &snapshot)
+              == BBP_IMPORT_ERR_COUNT,
+              "Limine CPU count above the explicit cap is rejected");
+        CHECK(builder_unchanged(&fixture, &before, arena_before),
+              "Limine over-cap failure is failure-atomic");
+
+        fixture_init(&fixture);
+        snapshot.present = BBP_IMPORT_HAS_CMDLINE;
+        snapshot.command_line.data = (const uint8_t *)"";
+        snapshot.command_line.bytes = 1;
+        before = fixture.builder;
+        memcpy(arena_before, fixture_arena(&fixture), ARENA_BYTES);
+        CHECK(bbp_import_limine(&fixture.builder, &snapshot)
+              == BBP_IMPORT_ERR_STRING,
+              "Limine empty command line is rejected");
+        CHECK(builder_unchanged(&fixture, &before, arena_before),
+              "Limine empty command-line failure is failure-atomic");
+
+        fixture_init(&fixture);
         snapshot.present = BBP_IMPORT_HAS_HHDM;
         fixture.builder.capacity = 32;
         before = fixture.builder;
@@ -205,6 +281,36 @@ static void test_limine(void)
               "Limine wrapping source span is rejected before dereference");
         CHECK(builder_unchanged(&fixture, &before, arena_before),
               "Limine wrapping-span failure is failure-atomic");
+
+        fixture_init(&fixture);
+        snapshot.present = BBP_IMPORT_HAS_HHDM;
+        snapshot.hhdm_offset = 0x1001;
+        before = fixture.builder;
+        memcpy(arena_before, fixture_arena(&fixture), ARENA_BYTES);
+        CHECK(bbp_import_limine(&fixture.builder, &snapshot)
+              == BBP_IMPORT_ERR_RANGE,
+              "Limine malformed HHDM offset is rejected");
+        CHECK(builder_unchanged(&fixture, &before, arena_before),
+              "Limine malformed-HHDM failure is failure-atomic");
+        snapshot.hhdm_offset = 0;
+
+        {
+            static uint8_t oversized[ARENA_BYTES + 1u];
+            memset(oversized, 'A', sizeof(oversized));
+            oversized[0] = 0xc0; /* invalid UTF-8: scanning first would fail */
+            oversized[ARENA_BYTES] = 0;
+            fixture_init(&fixture);
+            snapshot.present = BBP_IMPORT_HAS_CMDLINE;
+            snapshot.command_line.data = oversized;
+            snapshot.command_line.bytes = sizeof(oversized);
+            before = fixture.builder;
+            memcpy(arena_before, fixture_arena(&fixture), ARENA_BYTES);
+            CHECK(bbp_import_limine(&fixture.builder, &snapshot)
+                  == BBP_IMPORT_ERR_CAPACITY,
+                  "Limine oversized command line fails capacity before UTF-8 scan");
+            CHECK(builder_unchanged(&fixture, &before, arena_before),
+                  "Limine oversized command-line failure is failure-atomic");
+        }
     }
 }
 
@@ -354,6 +460,27 @@ static void test_multiboot2(void)
           "Multiboot2 command line and CRC validate");
 
     {
+        struct mbi_image old_image;
+        build_mbi(&old_image);
+        /* Hide the newer ACPI tag so the legacy RSDP is selected. */
+        put32(old_image.bytes + old_image.acpi_new, 99);
+        snapshot.mbi = old_image.bytes;
+        snapshot.mapped_bytes = old_image.used;
+        fixture_init(&fixture);
+        CHECK(bbp_import_multiboot2(&fixture.builder, &snapshot)
+              == BBP_IMPORT_OK, "Multiboot2 old-only ACPI imports");
+        CHECK(finalize_and_init(&fixture, &context),
+              "Multiboot2 old-only ACPI roundtrips");
+        acpi = (const struct bbp_tag_acpi *)bbp_find_tag(&context,
+                                                         BBP_TAG_ACPI);
+        CHECK(acpi != NULL && acpi->acpi_version == 0x0100
+              && acpi->xsdt_address == 0,
+              "Multiboot2 old RSDP reports ACPI 1.0");
+        snapshot.mbi = image.bytes;
+        snapshot.mapped_bytes = image.used;
+    }
+
+    {
         struct bbp_builder before;
         uint8_t arena_before[ARENA_BYTES];
 #define MB2_FAILURE(expected, label) do { \
@@ -434,6 +561,74 @@ static void test_multiboot2(void)
             MB2_FAILURE(BBP_IMPORT_ERR_DUPLICATE,
                         "Multiboot2 duplicate singleton rejected");
         }
+
+        {
+            struct mbi_image empty;
+            uint8_t *tag;
+            memset(&empty, 0, sizeof(empty)); empty.used = 8;
+            tag = mbi_tag(&empty, 1, 9); tag[8] = 0;
+            (void)mbi_tag(&empty, 0, 8);
+            put32(empty.bytes, (uint32_t)empty.used);
+            snapshot.mbi = empty.bytes; snapshot.mapped_bytes = empty.used;
+            MB2_FAILURE(BBP_IMPORT_ERR_STRING,
+                        "Multiboot2 empty command line rejected");
+        }
+
+        snapshot.mbi = image.bytes;
+        snapshot.mapped_bytes = image.used;
+        image.bytes[image.cmdline + 8] = 0xc0;
+        fixture_init(&fixture);
+        fixture.builder.capacity = 4;
+        before = fixture.builder;
+        memcpy(arena_before, fixture_arena(&fixture), ARENA_BYTES);
+        CHECK(bbp_import_multiboot2(&fixture.builder, &snapshot)
+              == BBP_IMPORT_ERR_CAPACITY,
+              "Multiboot2 oversized command line fails capacity before UTF-8 scan");
+        CHECK(builder_unchanged(&fixture, &before, arena_before),
+              "Multiboot2 oversized command-line failure is failure-atomic");
+        image.bytes[image.cmdline + 8] = 'r';
+
+        put64(image.bytes + image.mmap + 24, 0);
+        fixture_init(&fixture);
+        fixture.builder.capacity = 64;
+        before = fixture.builder;
+        memcpy(arena_before, fixture_arena(&fixture), ARENA_BYTES);
+        CHECK(bbp_import_multiboot2(&fixture.builder, &snapshot)
+              == BBP_IMPORT_ERR_CAPACITY,
+              "Multiboot2 map capacity is rejected before entry validation");
+        CHECK(builder_unchanged(&fixture, &before, arena_before),
+              "Multiboot2 early capacity failure is failure-atomic");
+        put64(image.bytes + image.mmap + 24, 0x9f000);
+
+        {
+            const uint32_t tags = BBP_IMPORT_MAX_MB2_TAGS + 1u;
+            const size_t bytes = 16u + (size_t)tags * 8u;
+            uint8_t *many = (uint8_t *)malloc(bytes);
+            CHECK(many != NULL, "allocate Multiboot2 tag-flood fixture");
+            if (many != NULL) {
+                put32(many, (uint32_t)bytes);
+                put32(many + 4, 0);
+                for (uint32_t i = 0; i < tags; i++) {
+                    put32(many + 8u + (size_t)i * 8u, 99);
+                    put32(many + 12u + (size_t)i * 8u, 8);
+                }
+                put32(many + 8u + (size_t)tags * 8u, 0);
+                put32(many + 12u + (size_t)tags * 8u, 8);
+                snapshot.mbi = many;
+                snapshot.mapped_bytes = bytes;
+                fixture_init(&fixture);
+                before = fixture.builder;
+                memcpy(arena_before, fixture_arena(&fixture), ARENA_BYTES);
+                CHECK(bbp_import_multiboot2(&fixture.builder, &snapshot)
+                      == BBP_IMPORT_ERR_COUNT,
+                      "Multiboot2 source tag flood is rejected at a fixed cap");
+                CHECK(builder_unchanged(&fixture, &before, arena_before),
+                      "Multiboot2 tag-flood failure is failure-atomic");
+                free(many);
+            }
+            snapshot.mbi = image.bytes;
+            snapshot.mapped_bytes = image.used;
+        }
 #undef MB2_FAILURE
     }
 }
@@ -502,10 +697,19 @@ static void test_uefi(void)
         CHECK(entry[0].type == BBP_MEM_USABLE
               && entry[1].type == BBP_MEM_ACPI_NVS,
               "UEFI standard memory types map conservatively");
+        CHECK(entry[0].type == BBP_MEM_USABLE
+              && (entry[0].attributes
+                  & (BBP_MEM_ATTR_READABLE | BBP_MEM_ATTR_WRITABLE
+                     | BBP_MEM_ATTR_EXECUTABLE))
+                 == (BBP_MEM_ATTR_READABLE | BBP_MEM_ATTR_WRITABLE
+                     | BBP_MEM_ATTR_EXECUTABLE)
+              && (entry[0].attributes & BBP_MEM_ATTR_CACHED) != 0,
+              "UEFI USABLE keeps attribute-derived RWX/cache mapping");
         CHECK((entry[1].attributes & BBP_MEM_ATTR_READABLE) == 0
-              && (entry[1].attributes & BBP_MEM_ATTR_WRITABLE) != 0
+              && (entry[1].attributes
+                  & (BBP_MEM_ATTR_WRITABLE | BBP_MEM_ATTR_EXECUTABLE)) == 0
               && (entry[1].attributes & BBP_MEM_ATTR_UNCACHED) != 0,
-              "UEFI read protection and cacheability map without inventing RO");
+              "UEFI ACPI NVS never gains write/execute from attributes");
     }
     efi = (const struct bbp_tag_efi *)bbp_find_tag(&context, BBP_TAG_EFI);
     CHECK(efi != NULL && efi->memory_map_size == sizeof(memory_map)
@@ -531,10 +735,114 @@ static void test_uefi(void)
         UEFI_FAILURE(BBP_IMPORT_ERR_UNSUPPORTED, "UEFI short descriptor stride rejected");
         snapshot.descriptor_stride = 48;
 
+        snapshot.command_line = (struct bbp_import_string){
+            (const uint8_t *)"", 1
+        };
+        UEFI_FAILURE(BBP_IMPORT_ERR_STRING, "UEFI empty command line rejected");
+        snapshot.command_line = (struct bbp_import_string){
+            cmdline, sizeof(cmdline)
+        };
+
+        snapshot.present = BBP_IMPORT_HAS_HHDM;
+        snapshot.hhdm_offset = 0x1001;
+        UEFI_FAILURE(BBP_IMPORT_ERR_RANGE,
+                     "UEFI malformed HHDM offset is rejected");
+        snapshot.hhdm_offset = 0;
+
+        {
+            static uint8_t oversized[ARENA_BYTES + 1u];
+            memset(oversized, 'A', sizeof(oversized));
+            oversized[0] = 0xc0;
+            oversized[ARENA_BYTES] = 0;
+            snapshot.present = BBP_IMPORT_HAS_CMDLINE;
+            snapshot.command_line = (struct bbp_import_string){
+                oversized, sizeof(oversized)
+            };
+            UEFI_FAILURE(BBP_IMPORT_ERR_CAPACITY,
+                         "UEFI oversized command line fails before UTF-8 scan");
+            snapshot.command_line = (struct bbp_import_string){
+                cmdline, sizeof(cmdline)
+            };
+        }
+
+        snapshot.present = BBP_IMPORT_HAS_HHDM | BBP_IMPORT_HAS_MEMORY_MAP
+            | BBP_IMPORT_HAS_KERNEL_ADDRESS | BBP_IMPORT_HAS_CMDLINE
+            | BBP_IMPORT_HAS_FRAMEBUFFER | BBP_IMPORT_HAS_ACPI
+            | BBP_IMPORT_HAS_EFI | BBP_IMPORT_HAS_SMBIOS;
+
         put64(memory_map + 24, UINT64_MAX);
         UEFI_FAILURE(BBP_IMPORT_ERR_OVERFLOW, "UEFI page-count overflow rejected");
         put64(memory_map + 24, 16);
+
+        put64(memory_map + 24, UINT64_MAX);
+        fixture_init(&fixture);
+        fixture.builder.capacity = 64;
+        before = fixture.builder;
+        memcpy(arena_before, fixture_arena(&fixture), ARENA_BYTES);
+        CHECK(bbp_import_uefi_hobs(&fixture.builder, &snapshot)
+              == BBP_IMPORT_ERR_CAPACITY,
+              "UEFI map capacity is rejected before descriptor validation");
+        CHECK(builder_unchanged(&fixture, &before, arena_before),
+              "UEFI early capacity failure is failure-atomic");
+        put64(memory_map + 24, 16);
 #undef UEFI_FAILURE
+    }
+}
+
+static void test_uefi_attribute_types(void)
+{
+    static const uint32_t types[] = {7, 9, 10, 0, 8, 11};
+    uint8_t memory_map[sizeof(types) / sizeof(types[0]) * 48u];
+    struct bbp_uefi_snapshot snapshot;
+    struct fixture fixture;
+    struct bbp_kctx context;
+    const struct bbp_tag_memory_map *map;
+    const struct bbp_memory_entry *entries = NULL;
+    int no_write_execute = 1;
+
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++)
+        uefi_descriptor(memory_map + i * 48u, types[i],
+                        0x400000u + (uint64_t)i * 0x2000u, 1, 0);
+    memset(&snapshot, 0, sizeof(snapshot));
+    snapshot.present = BBP_IMPORT_HAS_MEMORY_MAP;
+    snapshot.memory_map = memory_map;
+    snapshot.memory_map_bytes = sizeof(memory_map);
+    snapshot.descriptor_stride = 48;
+    snapshot.descriptor_version = 1;
+    snapshot.memory_map_final = 1;
+
+    fixture_init(&fixture);
+    CHECK(bbp_import_uefi_hobs(&fixture.builder, &snapshot) == BBP_IMPORT_OK,
+          "UEFI zero-attribute type matrix imports");
+    CHECK(finalize_and_init(&fixture, &context),
+          "UEFI zero-attribute type matrix roundtrips");
+    map = (const struct bbp_tag_memory_map *)bbp_find_tag(
+        &context, BBP_TAG_MEMORY_MAP);
+    if (map != NULL && map->entry_count == sizeof(types) / sizeof(types[0]))
+        entries = (const struct bbp_memory_entry *)((const uint8_t *)map
+                                                    + sizeof(*map));
+    CHECK(entries != NULL, "UEFI zero-attribute entries are present");
+    if (entries != NULL) {
+        CHECK(entries[0].type == BBP_MEM_USABLE
+              && (entries[0].attributes
+                  & (BBP_MEM_ATTR_READABLE | BBP_MEM_ATTR_WRITABLE
+                     | BBP_MEM_ATTR_EXECUTABLE))
+                 == (BBP_MEM_ATTR_READABLE | BBP_MEM_ATTR_WRITABLE
+                     | BBP_MEM_ATTR_EXECUTABLE),
+              "UEFI attribute zero still yields RWX for USABLE");
+        CHECK(entries[1].type == BBP_MEM_ACPI_RECLAIMABLE
+              && entries[2].type == BBP_MEM_ACPI_NVS
+              && entries[3].type == BBP_MEM_RESERVED
+              && entries[4].type == BBP_MEM_BAD_MEMORY
+              && entries[5].type == BBP_MEM_DEVICE_IO,
+              "UEFI non-usable types map to their BBP classes");
+        for (size_t i = 1; i < sizeof(types) / sizeof(types[0]); i++) {
+            if ((entries[i].attributes
+                 & (BBP_MEM_ATTR_WRITABLE | BBP_MEM_ATTR_EXECUTABLE)) != 0)
+                no_write_execute = 0;
+        }
+        CHECK(no_write_execute,
+              "UEFI attribute zero cannot make non-usable types writable or executable");
     }
 }
 
@@ -542,9 +850,11 @@ int main(void)
 {
     printf("== BBP boot-source importer self-test ==\n");
     test_planner_limits();
+    test_import_common();
     test_limine();
     test_multiboot2();
     test_uefi();
+    test_uefi_attribute_types();
     printf("\n%s (%d failure%s)\n", failures ? "FAILED" : "PASSED",
            failures, failures == 1 ? "" : "s");
     return failures != 0;

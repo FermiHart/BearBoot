@@ -27,6 +27,10 @@ availability claim.
   caller-owned slices.
 - Experimental v2 HMAC-envelope framing that exposes exact MAC input parts but
   deliberately does not implement or claim authentication.
+- Experimental RFC 0005 PQC envelope framing with exact suite/key/signature
+  extents and signed-message parts. The Rust surface does not implement
+  ML-DSA, Ed25519, SHA-3, key-ID hashing, signature verification, policy or
+  rollback storage.
 
 Unknown tag IDs are valid framing and remain available through `TagRef`; tag
 semantics belong to higher-level code. Minor versions are accepted as the BBP

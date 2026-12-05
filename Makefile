@@ -50,14 +50,15 @@ BUILD := build
 IMPORT_SOURCES := bootloader/bbp_import.c bootloader/bbp_import_limine.c \
 	bootloader/bbp_import_multiboot2.c bootloader/bbp_import_uefi.c
 IMPORT_OBJECTS := $(patsubst bootloader/%.c,$(BUILD)/%.o,$(IMPORT_SOURCES))
-BBP_HEADERS := include/bbp/bbp.h include/bbp/bbp_crc64.h \
+CRC_HEADERS := include/bbp/bbp_crc64.h include/bbp/bbp_crc64_table.h
+BBP_HEADERS := include/bbp/bbp.h $(CRC_HEADERS) \
 	bootloader/bbp_build.h bootloader/bbp_import.h kernel/bbp_kernel.h
 V2_HEADERS := include/bbp/bbp_v2.h include/bbp/bbp_v2_profile.h bridge/bbp_bridge.h
 
 .PHONY: all test abi freestanding kernel fuzz check clean qemu qemu-aarch64 \
 	qemu-riscv64 \
 	uefi qemu-uefi qemu-uefi-loader qemu-uefi-tcg2 \
-	importers-test bbpctl-test ports-check readme-art verify-readme verify-site \
+	importers-test bbpctl-test handoff-replay-test abi-guard-test ports-check readme-art verify-readme verify-site \
 	site-preview sdk-c-test sdk-package-test sdk-rust-test sdk-rust-msrv-test \
 	sdk-check sdk-package release-metadata-test v2-test
 
@@ -65,9 +66,10 @@ V2_HEADERS := include/bbp/bbp_v2.h include/bbp/bbp_v2_profile.h bridge/bbp_bridg
 	bbp-stamp-test uefi-ebs-test uefi-elf-test uefi-loader-contract-test \
 	security-collector-test tpm2-response-test tpm2-measure-test \
 	auth-envelope-test auth2-test \
-	rollback-test evidence-check port-inventory-test ports-hosted-check
+	rollback-test evidence-check port-inventory-test ports-hosted-check \
+	handoff-replay-test abi-guard-test
 
-.PHONY: release-policy-test
+.PHONY: release-policy-test pqc-check pqc-tool-test pqc-portability pqc-bench audit-packet crc64-table-check
 
 all: test freestanding
 
@@ -115,16 +117,16 @@ $(BUILD)/kernel_header.o: examples/kernel_header.c
 	$(CC) $(FREEFLAGS) $(INCLUDE) -c $< -o $@
 
 $(BUILD)/bbp_build.o: bootloader/bbp_build.c bootloader/bbp_build.h \
-		include/bbp/bbp.h include/bbp/bbp_crc64.h
+		include/bbp/bbp.h $(CRC_HEADERS)
 	@mkdir -p $(BUILD)
 	$(CC) $(FREEFLAGS) $(INCLUDE) -c $< -o $@
 
-$(BUILD)/bbp_v2.o: v2/bbp_v2.c $(V2_HEADERS) include/bbp/bbp_crc64.h
+$(BUILD)/bbp_v2.o: v2/bbp_v2.c $(V2_HEADERS) $(CRC_HEADERS)
 	@mkdir -p $(BUILD)
 	$(CC) $(FREEFLAGS) $(INCLUDE) -c $< -o $@
 
 $(BUILD)/bbp_bridge.o: bridge/bbp_bridge.c $(V2_HEADERS) \
-		include/bbp/bbp.h include/bbp/bbp_crc64.h
+		include/bbp/bbp.h $(CRC_HEADERS)
 	@mkdir -p $(BUILD)
 	$(CC) $(FREEFLAGS) $(INCLUDE) -c $< -o $@
 
@@ -147,10 +149,11 @@ $(BUILD)/kernel.elf: $(BUILD)/kernel_header.o $(BUILD)/bbp_kernel.o examples/lin
 #  - either way, a `timeout` wrapper is the outer belt (exit 124 on overrun).
 FUZZ_SECONDS ?= 30
 FUZZ_TIMEOUT ?= 90
+FUZZ_SEED ?= 1
 fuzz: $(BUILD)/bbp_fuzz
 	@echo "running fuzz smoke..."
 	@if [ -f $(BUILD)/.bbp_fuzz_libfuzzer ]; then \
-	    run="$(BUILD)/bbp_fuzz -max_total_time=$(FUZZ_SECONDS) -print_final_stats=1"; \
+	    run="$(BUILD)/bbp_fuzz -max_total_time=$(FUZZ_SECONDS) -seed=$(FUZZ_SEED) -print_final_stats=1"; \
 	else \
 	    run="$(BUILD)/bbp_fuzz"; \
 	fi; \
@@ -160,7 +163,8 @@ fuzz: $(BUILD)/bbp_fuzz
 	    exit $$rc; \
 	else $$run; fi
 
-$(BUILD)/bbp_fuzz: tests/fuzz_parser.c kernel/bbp_kernel.c bootloader/bbp_build.c
+$(BUILD)/bbp_fuzz: tests/fuzz_parser.c kernel/bbp_kernel.c bootloader/bbp_build.c \
+		$(BBP_HEADERS)
 	@mkdir -p $(BUILD)
 	@rm -f $(BUILD)/.bbp_fuzz_libfuzzer
 	@if $(FUZZCC) -fsanitize=fuzzer,address -std=c11 $(INCLUDE) \
@@ -266,17 +270,17 @@ $(BUILD)/boot_aarch64.o: tests/boot_aarch64.S Makefile
 	$(AARCH64_CC) $(AARCH64_CFLAGS) -c $< -o $@
 
 $(BUILD)/qrt_aarch64.o: tests/qemu_roundtrip_aarch64.c bootloader/bbp_build.h \
-		kernel/bbp_kernel.h include/bbp/bbp.h include/bbp/bbp_crc64.h Makefile
+		kernel/bbp_kernel.h include/bbp/bbp.h $(CRC_HEADERS) Makefile
 	@mkdir -p $(BUILD)
 	$(AARCH64_CC) $(AARCH64_CFLAGS) -c $< -o $@
 
 $(BUILD)/qrt_aarch64_build.o: bootloader/bbp_build.c bootloader/bbp_build.h \
-		include/bbp/bbp.h include/bbp/bbp_crc64.h Makefile
+		include/bbp/bbp.h $(CRC_HEADERS) Makefile
 	@mkdir -p $(BUILD)
 	$(AARCH64_CC) $(AARCH64_CFLAGS) -c $< -o $@
 
 $(BUILD)/qrt_aarch64_kernel.o: kernel/bbp_kernel.c kernel/bbp_kernel.h \
-		include/bbp/bbp.h include/bbp/bbp_crc64.h Makefile
+		include/bbp/bbp.h $(CRC_HEADERS) Makefile
 	@mkdir -p $(BUILD)
 	$(AARCH64_CC) $(AARCH64_CFLAGS) -c $< -o $@
 
@@ -330,17 +334,17 @@ $(BUILD)/boot_riscv64.o: tests/boot_riscv64.S Makefile
 
 $(BUILD)/qrt_riscv64.o: tests/qemu_roundtrip_riscv64.c \
 		bootloader/bbp_build.h kernel/bbp_kernel.h include/bbp/bbp.h \
-		include/bbp/bbp_crc64.h Makefile
+		$(CRC_HEADERS) Makefile
 	@mkdir -p $(BUILD)
 	$(RISCV64_CC) $(RISCV64_CFLAGS) -c $< -o $@
 
 $(BUILD)/qrt_riscv64_build.o: bootloader/bbp_build.c bootloader/bbp_build.h \
-		include/bbp/bbp.h include/bbp/bbp_crc64.h Makefile
+		include/bbp/bbp.h $(CRC_HEADERS) Makefile
 	@mkdir -p $(BUILD)
 	$(RISCV64_CC) $(RISCV64_CFLAGS) -c $< -o $@
 
 $(BUILD)/qrt_riscv64_kernel.o: kernel/bbp_kernel.c kernel/bbp_kernel.h \
-		include/bbp/bbp.h include/bbp/bbp_crc64.h Makefile
+		include/bbp/bbp.h $(CRC_HEADERS) Makefile
 	@mkdir -p $(BUILD)
 	$(RISCV64_CC) $(RISCV64_CFLAGS) -c $< -o $@
 
@@ -422,6 +426,12 @@ qemu-uefi: $(UEFI_APP)
 bbpctl-test:
 	$(PYTHON) tests/test_bbpctl.py
 
+handoff-replay-test:
+	$(PYTHON) tests/test_handoff_replay.py
+
+abi-guard-test:
+	$(PYTHON) tests/test_abi_guard.py
+
 # ---- versioned SDK, extracted onboarding, and no_std Rust parity ------------
 sdk-c-test:
 	$(MAKE) -f sdk/c/Makefile ROOT=. BUILD=$(BUILD)/sdk onboarding
@@ -430,19 +440,30 @@ sdk-package-test:
 	$(PYTHON) -m unittest tests.test_sdk_package
 
 sdk-rust-test:
-	cargo test --manifest-path sdk/rust/bbp-wire/Cargo.toml
-	cargo fmt --manifest-path sdk/rust/bbp-wire/Cargo.toml -- --check
-	@if cargo clippy --version >/dev/null 2>&1; then \
-		cargo clippy --manifest-path sdk/rust/bbp-wire/Cargo.toml --all-targets -- -D warnings; \
-	elif cargo +stable clippy --version >/dev/null 2>&1; then \
-		cargo +stable clippy --manifest-path sdk/rust/bbp-wire/Cargo.toml --all-targets -- -D warnings; \
+	@if ! command -v cargo >/dev/null 2>&1; then \
+		echo "cargo unavailable; Rust SDK tests skipped"; \
 	else \
-		echo "cargo-clippy unavailable; lint skipped (CI installs and requires it)"; \
+		set -e; \
+		cargo test --manifest-path sdk/rust/bbp-wire/Cargo.toml; \
+		cargo fmt --manifest-path sdk/rust/bbp-wire/Cargo.toml -- --check; \
+		if cargo clippy --version >/dev/null 2>&1; then \
+			cargo clippy --manifest-path sdk/rust/bbp-wire/Cargo.toml --all-targets -- -D warnings; \
+		elif cargo +stable clippy --version >/dev/null 2>&1; then \
+			cargo +stable clippy --manifest-path sdk/rust/bbp-wire/Cargo.toml --all-targets -- -D warnings; \
+		else \
+			echo "cargo-clippy unavailable; lint skipped (CI installs and requires it)"; \
+		fi; \
 	fi
 
 sdk-rust-msrv-test:
-	cargo +1.77.0 test --manifest-path sdk/rust/bbp-wire/Cargo.toml
-	cargo +1.77.0 package --manifest-path sdk/rust/bbp-wire/Cargo.toml --allow-dirty
+	@if ! command -v cargo >/dev/null 2>&1; then \
+		echo "cargo unavailable; Rust MSRV gate skipped"; \
+	elif cargo +1.77.0 --version >/dev/null 2>&1; then \
+		cargo +1.77.0 test --manifest-path sdk/rust/bbp-wire/Cargo.toml; \
+		cargo +1.77.0 package --manifest-path sdk/rust/bbp-wire/Cargo.toml --allow-dirty; \
+	else \
+		echo "Rust 1.77.0 toolchain unavailable; MSRV gate skipped"; \
+	fi
 
 sdk-check: sdk-c-test sdk-package-test sdk-rust-test sdk-rust-msrv-test
 	@echo "ALL SDK CHECKS PASSED"
@@ -486,25 +507,25 @@ v2-portability:
 
 v2-profile-test: $(BUILD)/v2_profile_selftest
 	$(BUILD)/v2_profile_selftest
-$(BUILD)/v2_profile_selftest: tests/v2_profile_selftest.c v2/bbp_v2.c v2/bbp_v2_profile.c $(V2_HEADERS)
+$(BUILD)/v2_profile_selftest: tests/v2_profile_selftest.c v2/bbp_v2.c v2/bbp_v2_profile.c $(V2_HEADERS) $(CRC_HEADERS)
 	@mkdir -p $(BUILD)
 	$(HOSTCC) $(HOSTFLAGS) $(INCLUDE) tests/v2_profile_selftest.c v2/bbp_v2.c v2/bbp_v2_profile.c -o $@
 
 v2-vectors-test: $(BUILD)/libbbp_v2_vectors.so
 	$(PYTHON) tests/test_v2_vectors.py $(BUILD)/libbbp_v2_vectors.so
-$(BUILD)/libbbp_v2_vectors.so: v2/bbp_v2.c v2/bbp_v2_profile.c $(V2_HEADERS)
+$(BUILD)/libbbp_v2_vectors.so: v2/bbp_v2.c v2/bbp_v2_profile.c $(V2_HEADERS) $(CRC_HEADERS)
 	@mkdir -p $(BUILD)
 	$(HOSTCC) $(HOSTFLAGS) -fPIC -shared $(INCLUDE) v2/bbp_v2.c v2/bbp_v2_profile.c -o $@
 
 v2-fuzz: $(BUILD)/v2_fuzz
 	@if [ -f $(BUILD)/.v2_fuzz_libfuzzer ]; then \
-	    run="$(BUILD)/v2_fuzz -max_total_time=$(FUZZ_SECONDS) -print_final_stats=1"; \
+	    run="$(BUILD)/v2_fuzz -max_total_time=$(FUZZ_SECONDS) -seed=$(FUZZ_SEED) -print_final_stats=1"; \
 	else \
 	    run="$(BUILD)/v2_fuzz"; \
 	fi; \
 	timeout --foreground -k 5 $(FUZZ_TIMEOUT) $$run
 
-$(BUILD)/v2_fuzz: tests/fuzz_v2.c v2/bbp_v2.c v2/bbp_v2_profile.c $(V2_HEADERS)
+$(BUILD)/v2_fuzz: tests/fuzz_v2.c v2/bbp_v2.c v2/bbp_v2_profile.c $(V2_HEADERS) $(CRC_HEADERS)
 	@mkdir -p $(BUILD)
 	@rm -f $(BUILD)/.v2_fuzz_libfuzzer
 	@if $(FUZZCC) -fsanitize=fuzzer,address -DBBP_V2_LIBFUZZER \
@@ -564,7 +585,7 @@ v2-auth-test: $(BUILD)/v2_auth_selftest
 
 $(BUILD)/v2_auth_selftest: tests/v2_auth_selftest.c v2/bbp_v2_auth.c \
 		v2/bbp_v2.c v2/bbp_v2_profile.c include/bbp/bbp_v2_auth.h \
-		include/bbp/bbp_v2.h include/bbp/bbp_v2_profile.h
+		include/bbp/bbp_v2.h include/bbp/bbp_v2_profile.h $(CRC_HEADERS)
 	@mkdir -p $(BUILD)
 	$(HOSTCC) $(HOSTFLAGS) $(INCLUDE) tests/v2_auth_selftest.c \
 		v2/bbp_v2_auth.c v2/bbp_v2.c v2/bbp_v2_profile.c -o $@
@@ -609,9 +630,51 @@ site-preview: verify-site
 check: abi test v2-test v2-profile-test v2-vectors-test auth-envelope-test \
 	uefi-loader-contract-test security-collector-test tpm2-response-test \
 	auth2-test rollback-test evidence-check \
-	port-inventory-test fuzz importers-test bbpctl-test sdk-check \
-	release-metadata-test release-policy-test verify-site
+	port-inventory-test fuzz importers-test bbpctl-test handoff-replay-test sdk-check \
+	release-metadata-test release-policy-test pqc-check pqc-portability crc64-table-check verify-site ports-hosted-check
 	@echo "ALL HOST CHECKS PASSED"
+
+pqc-check: pqc-tool-test
+	$(MAKE) -C crypto/pqc check
+
+pqc-tool-test:
+	$(PYTHON) -m unittest tests.test_pqc_envelope_tool
+
+pqc-portability:
+	sh tools/pqc_portability.sh
+
+pqc-bench:
+	@mkdir -p $(BUILD)
+	$(HOSTCC) $(HOSTFLAGS) -I. -Iinclude -Icrypto/pqc/include \
+		-Icrypto/pqc/tests tools/pqc_bench.c bootloader/bbp_build.c \
+		kernel/bbp_kernel.c crypto/pqc/src/mldsa.c crypto/pqc/src/sha3.c \
+		crypto/pqc/src/pqc_meta.c -o $(BUILD)/pqc_bench
+	$(BUILD)/pqc_bench
+
+audit-packet:
+	@mkdir -p $(BUILD)/audit/objects
+	@$(MAKE) -j1 check > $(BUILD)/audit/test.log 2>&1 || \
+		{ tail -n 80 $(BUILD)/audit/test.log; exit 1; }
+	@for src in sha3 sha512 mldsa ed25519 envelope pqc_meta \
+		mldsa_sign ed25519_sign envelope_sign; do \
+		$(HOSTCC) $(HOSTFLAGS) -Icrypto/pqc/include \
+			-c crypto/pqc/src/$$src.c \
+			-o $(BUILD)/audit/objects/$$src.o || exit 1; \
+	done
+	$(HOSTCC) $(HOSTFLAGS) -Icrypto/pqc/include -Iadapters/pqc_bbp \
+		-c adapters/pqc_bbp/bbp_pqc_adapter.c \
+		-o $(BUILD)/audit/objects/bbp_pqc_adapter.o
+	$(PYTHON) tools/pqc_audit_packet.py \
+		--output $(BUILD)/audit/pqc-audit-packet.tar.gz \
+		--object-dir $(BUILD)/audit/objects \
+		--evidence $(BUILD)/audit/test.log
+	@echo "AUDIT PACKET: $(BUILD)/audit/pqc-audit-packet.tar.gz"
+
+crc64-table-check:
+	@mkdir -p $(BUILD)
+	$(PYTHON) tools/gen_crc64_table.py $(BUILD)/bbp_crc64_table.h
+	cmp include/bbp/bbp_crc64_table.h $(BUILD)/bbp_crc64_table.h
+	@echo "CRC64 table matches generator"
 
 # ---- compile-check every OS port against the frozen core -------------------
 ports-check:

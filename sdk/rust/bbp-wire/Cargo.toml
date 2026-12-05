@@ -13,16 +13,21 @@ include = [
     "LICENSE",
     "README.md",
     "examples/auth_envelope.rs",
+    "examples/handoff_replay.rs",
     "examples/v2_profile.rs",
     "src/auth.rs",
     "src/crc.rs",
     "src/lib.rs",
+    "src/pqc.rs",
     "src/refs.rs",
     "src/v2.rs",
     "src/wire.rs",
     "tests/conformance.rs",
+    "tests/pqc_conformance.rs",
     "tests/v2_conformance.rs",
     "tests/vectors/bbp-v2-profile0-auth-v1.json",
+    "tests/vectors/pqc-ml-envelope.hex",
+    "tests/vectors/pqc-hybrid-envelope.hex",
 ]
 
 [lib]

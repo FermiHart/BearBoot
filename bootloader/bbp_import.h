@@ -14,7 +14,18 @@
 #define BBP_IMPORT_MAX_TAG_SIZE (16u * 1024u * 1024u)
 #define BBP_IMPORT_MAX_PHYS     (1ULL << 48)
 #define BBP_IMPORT_MAX_TAGS     1024u
+/* One Limine SMP tag may describe at most this many CPUs. The cap makes
+ * duplicate APIC detection a bounded O(n log n) operation with a fixed 4 KiB
+ * stack scratch array; counts above it are rejected before any CPU scan. */
+#define BBP_IMPORT_MAX_SMP_CPUS 1024u
 #define BBP_IMPORT_MAX_ARENA    (64u * 1024u * 1024u - sizeof(struct bbp_info))
+/* Explicit source-work ceilings for the byte-oriented Multiboot2 parser.
+ * The wire total_size is u32, but accepting a 4 GiB MBI would permit hundreds
+ * of millions of tag iterations and huge string/RSDP scans before the output
+ * plan is known. Real boot information structures are orders of magnitude
+ * smaller; reject anything beyond these fixed bounds. */
+#define BBP_IMPORT_MAX_MB2_SOURCE_BYTES (64u * 1024u * 1024u)
+#define BBP_IMPORT_MAX_MB2_TAGS         4096u
 #define BBP_IMPORT_SIZE_MAX     ((size_t)-1)
 #define BBP_IMPORT_U16_MAX      ((uint16_t)-1)
 #define BBP_IMPORT_U32_MAX      ((uint32_t)-1)
@@ -161,11 +172,27 @@ bbp_import_status bbp_import_plan_blob(const struct bbp_builder *builder,
                                        struct bbp_import_plan *plan, size_t bytes);
 bbp_import_status bbp_import_array_tag_size(size_t fixed, uint64_t count,
                                             size_t element, size_t *out);
+/* Capacity-only checks: exactly like planning a tag/blob, but the caller's
+ * plan is left untouched. Use before walking attacker-sized element arrays. */
+bbp_import_status bbp_import_preflight_tag(
+    const struct bbp_builder *builder, const struct bbp_import_plan *plan,
+    size_t bytes);
+bbp_import_status bbp_import_preflight_blob(
+    const struct bbp_builder *builder, const struct bbp_import_plan *plan,
+    size_t bytes);
+bbp_import_status bbp_import_preflight_array_tag(
+    const struct bbp_builder *builder, const struct bbp_import_plan *plan,
+    size_t fixed, uint64_t count, size_t element, size_t *out);
 bbp_import_status bbp_import_validate_string(struct bbp_import_string string);
+/* Command lines must contain at least one byte before the trailing NUL:
+ * bbp_verify_blob() rejects zero-length payloads, so importing an empty
+ * command line would only produce a blob the kernel can never validate. */
+bbp_import_status bbp_import_validate_cmdline(struct bbp_import_string string);
 bbp_import_status bbp_import_validate_framebuffer(
     const struct bbp_import_framebuffer *framebuffer);
 int bbp_import_phys_address_valid(bbp_phys_t address, int allow_zero);
 int bbp_import_phys_range_valid(bbp_phys_t base, uint64_t length);
+int bbp_import_hhdm_offset_valid(bbp_virt_t offset);
 int bbp_import_ranges_overlap(const void *left, size_t left_bytes,
                               const void *right, size_t right_bytes);
 size_t bbp_import_utf8_prefix(const uint8_t *text, size_t bytes, size_t limit);

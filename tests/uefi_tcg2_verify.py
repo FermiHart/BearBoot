@@ -8,6 +8,7 @@ import json
 import re
 import socket
 import struct
+import time
 from pathlib import Path
 
 
@@ -68,13 +69,55 @@ def parse_pcr_read(response: bytes) -> tuple[int, bytes]:
     return update_counter, response[offset:]
 
 
+def build_pcr_read_command() -> bytes:
+    selection = b"\0\0\1"
+    return (
+        struct.pack(">HII", 0x8001, 20, 0x0000017E)
+        + struct.pack(">IH", 1, SHA256_ALG)
+        + bytes([len(selection)])
+        + selection
+    )
+
+
+def read_pcr_response(channel: socket.socket) -> tuple[int, bytes]:
+    header = recv_exact(channel, 10)
+    declared = struct.unpack_from(">I", header, 2)[0]
+    if declared < 10 or declared > 1024:
+        raise RuntimeError("swtpm declared an invalid TPM response length")
+    response = header + recv_exact(channel, declared - 10)
+    return parse_pcr_read(response)
+
+
+def connect_unix(path: Path, timeout: float = 5.0) -> socket.socket:
+    deadline = time.monotonic() + timeout
+    while True:
+        channel = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        channel.settimeout(5.0)
+        try:
+            channel.connect(str(path))
+            return channel
+        except OSError:
+            channel.close()
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
+def query_swtpm_data(data_path: Path) -> tuple[int, bytes]:
+    data = connect_unix(data_path)
+    try:
+        data.sendall(build_pcr_read_command())
+        return read_pcr_response(data)
+    finally:
+        data.close()
+
+
 def query_swtpm(control_path: Path) -> tuple[int, bytes]:
-    control = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    control = connect_unix(control_path)
     control.settimeout(5.0)
     command_channel, passed_channel = socket.socketpair()
     command_channel.settimeout(5.0)
     try:
-        control.connect(str(control_path))
         descriptors = array.array("i", [passed_channel.fileno()])
         control.sendmsg(
             [struct.pack(">I", CMD_SET_DATAFD)],
@@ -85,20 +128,8 @@ def query_swtpm(control_path: Path) -> tuple[int, bytes]:
         if result != b"\0\0\0\0":
             raise RuntimeError(f"swtpm CMD_SET_DATAFD failed: {result.hex()}")
 
-        selection = b"\0\0\1"
-        command = (
-            struct.pack(">HII", 0x8001, 20, 0x0000017E)
-            + struct.pack(">IH", 1, SHA256_ALG)
-            + bytes([len(selection)])
-            + selection
-        )
-        command_channel.sendall(command)
-        header = recv_exact(command_channel, 10)
-        declared = struct.unpack_from(">I", header, 2)[0]
-        if declared < 10 or declared > 1024:
-            raise RuntimeError("swtpm declared an invalid TPM response length")
-        response = header + recv_exact(command_channel, declared - 10)
-        return parse_pcr_read(response)
+        command_channel.sendall(build_pcr_read_command())
+        return read_pcr_response(command_channel)
     finally:
         passed_channel.close()
         command_channel.close()
@@ -107,7 +138,11 @@ def query_swtpm(control_path: Path) -> tuple[int, bytes]:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--control", type=Path, required=True)
+    channel = parser.add_mutually_exclusive_group(required=True)
+    channel.add_argument("--data", type=Path, help="swtpm TPM data socket")
+    channel.add_argument(
+        "--control", type=Path, help="legacy swtpm control socket with CMD_SET_DATAFD"
+    )
     parser.add_argument("--serial", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
@@ -133,7 +168,10 @@ def main() -> int:
     if serial_after != expected_after:
         raise RuntimeError("EFI PCR16_AFTER disagrees with host extend calculation")
 
-    update_counter, socket_pcr = query_swtpm(args.control)
+    if args.data is not None:
+        update_counter, socket_pcr = query_swtpm_data(args.data)
+    else:
+        update_counter, socket_pcr = query_swtpm(args.control)
     if socket_pcr != expected_after:
         raise RuntimeError("independent swtpm PCR16 disagrees with expected extend")
 
@@ -148,7 +186,7 @@ def main() -> int:
         "efi_pcr16_after": serial_after.hex(),
         "independent_swtpm_pcr16": socket_pcr.hex(),
         "tpm_update_counter": update_counter,
-        "efi_exit_status": 33,
+        "termination": "host-killed-after-serial",
         "bbp_security_bounded_validation": True,
         "secure_boot_or_identity_claims": False,
     }

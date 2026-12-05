@@ -293,8 +293,12 @@ static const struct bbp_header *find_header(const struct bbp_elf64_plan *plan)
             const struct bbp_header *candidate = (const struct bbp_header *)(
                 uintptr_t)(segment->physical_address + offset);
             if (!bytes_equal(candidate->magic, magic, sizeof(magic))) continue;
-            if (found != NULL || bbp_verify_header(candidate) != BBP_OK)
-                return NULL;
+            /* A magic string can occur in ordinary rodata/data. Only a
+             * fully valid Bear Header is a candidate; malformed lookalikes
+             * must not make an otherwise valid kernel unbootable. Two valid
+             * headers remain ambiguous and fail closed. */
+            if (bbp_verify_header(candidate) != BBP_OK) continue;
+            if (found != NULL) return NULL;
             found = candidate;
         }
     }

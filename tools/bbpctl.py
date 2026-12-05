@@ -9,6 +9,7 @@ import struct
 import sys
 import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 
@@ -34,6 +35,22 @@ UINT64_MAX = (1 << 64) - 1
 
 BBP_TAG_HHDM = (0x0002 << 48) | 0x0002
 BBP_TAG_ACPI = (0x0005 << 48) | 0x0001
+BBP_TAG_MODULES = (0x0001 << 48) | 0x0002
+BBP_TAG_CMDLINE = (0x0001 << 48) | 0x0003
+BBP_TAG_SECURITY = (0x0004 << 48) | 0x0001
+BBP_TAG_DEVICETREE = (0x0005 << 48) | 0x0002
+BBP_TAG_SMBIOS = (0x0005 << 48) | 0x0005
+
+# Payloads that can carry hostnames, serial numbers, command lines, key
+# material or firmware identifiers. Their bytes are zeroed while their size,
+# tag identity and chain topology are preserved for regression replay.
+ANONYMIZED_TAGS = {
+    BBP_TAG_MODULES,
+    BBP_TAG_CMDLINE,
+    BBP_TAG_SECURITY,
+    BBP_TAG_DEVICETREE,
+    BBP_TAG_SMBIOS,
+}
 
 HEADER_STRUCT = struct.Struct("<16sHHIIHHIIIIQQQQQQ")
 DIRECTORY_STRUCT = struct.Struct("<QQII")
@@ -480,6 +497,128 @@ def _pack_region_checksum(mutable: bytearray, start: int, size: int, checksum_of
     mutable[start:start + size] = region
 
 
+def build_capture(
+    info: bytes,
+    info_phys: int,
+    tags: Sequence[Tuple[int, bytes]],
+) -> bytes:
+    """Build a canonical BBPC v1 container from raw INFO and tag payloads.
+
+    `tags` is a sequence of (source_phys, payload). This is the writer
+    counterpart to parse_capture(): it is intentionally a host-side helper for
+    fixtures, anonymization and replay, not a boot-path dependency.
+    """
+    if len(info) != INFO_SIZE:
+        raise ValueError(f"INFO must be exactly {INFO_SIZE} bytes")
+    if not info_phys or info_phys % 8:
+        raise ValueError("info_phys must be nonzero and 8-byte aligned")
+    if len(tags) > MAX_TAGS:
+        raise ValueError(f"tag count exceeds {MAX_TAGS}")
+
+    sources = set()
+    normalized = []
+    for source_phys, payload in tags:
+        payload = bytes(payload)
+        if not source_phys or source_phys % 8:
+            raise ValueError("tag source_phys must be nonzero and 8-byte aligned")
+        if source_phys in sources:
+            raise ValueError(f"duplicate tag source_phys 0x{source_phys:x}")
+        if not TAG_HEADER_SIZE <= len(payload) <= MAX_TAG_SIZE:
+            raise ValueError("tag payload size is outside 32..16777216")
+        sources.add(source_phys)
+        normalized.append((source_phys, payload))
+
+    data_offset = align8(
+        DIRECTORY_OFFSET + len(normalized) * DIRECTORY_ENTRY_SIZE
+    )
+    offset = data_offset
+    placed = []
+    for source_phys, payload in normalized:
+        placed.append((source_phys, offset, payload))
+        offset = align8(offset + len(payload))
+    file_size = offset
+
+    raw = bytearray(file_size)
+    raw[INFO_OFFSET:INFO_OFFSET + INFO_SIZE] = info
+    for index, (source_phys, payload_offset, payload) in enumerate(placed):
+        DIRECTORY_STRUCT.pack_into(
+            raw, DIRECTORY_OFFSET + index * DIRECTORY_ENTRY_SIZE,
+            source_phys, payload_offset, len(payload), 0,
+        )
+        raw[payload_offset:payload_offset + len(payload)] = payload
+
+    bbp_major = struct.unpack_from("<H", info, 16)[0]
+    bbp_minor = struct.unpack_from("<H", info, 18)[0]
+    HEADER_STRUCT.pack_into(
+        raw, 0, CAPTURE_MAGIC, 1, 0, HEADER_SIZE, 0,
+        bbp_major, bbp_minor, INFO_SIZE, len(normalized),
+        DIRECTORY_ENTRY_SIZE, 0, info_phys, DIRECTORY_OFFSET,
+        data_offset, file_size, 0, 0,
+    )
+    _pack_checksum(raw, CONTAINER_CHECKSUM_OFFSET)
+    return bytes(raw)
+
+
+def _manifest_int(value: object, field: str) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{field} must be an integer")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value, 0)
+        except ValueError as exc:
+            raise ValueError(f"{field} must be an integer") from exc
+    raise ValueError(f"{field} must be an integer")
+
+
+def pack_capture_manifest(manifest_path: str) -> bytes:
+    """Build BBPC from a JSON manifest of raw INFO/tag files.
+
+    Paths are resolved relative to the manifest. The manifest format is
+    intentionally small so a platform collector can emit it without linking
+    any BearBoot code:
+      {"info": "info.bin", "info_phys": "0x100000",
+       "tags": [{"source_phys": "0x200000", "payload": "tag0.bin"}]}
+    """
+    path = Path(manifest_path)
+    if path.stat().st_size > 1024 * 1024:
+        raise ValueError("capture manifest exceeds 1 MiB")
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict):
+        raise ValueError("capture manifest must be a JSON object")
+    base = path.resolve().parent
+    info_name = manifest.get("info")
+    if not isinstance(info_name, str):
+        raise ValueError("manifest info must be a file name")
+    info_path = (base / info_name).resolve()
+    if info_path.parent != base and base not in info_path.parents:
+        raise ValueError("manifest info path escapes the manifest directory")
+    info = info_path.read_bytes()
+    info_phys = _manifest_int(manifest.get("info_phys"), "info_phys")
+    entries = manifest.get("tags")
+    if not isinstance(entries, list):
+        raise ValueError("manifest tags must be a list")
+
+    tags = []
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            raise ValueError(f"tag {index} must be an object")
+        payload_name = entry.get("payload")
+        if not isinstance(payload_name, str):
+            raise ValueError(f"tag {index} payload must be a file name")
+        payload_path = (base / payload_name).resolve()
+        if payload_path.parent != base and base not in payload_path.parents:
+            raise ValueError(f"tag {index} payload path escapes the manifest directory")
+        if payload_path.stat().st_size > MAX_TAG_SIZE:
+            raise ValueError(f"tag {index} payload exceeds {MAX_TAG_SIZE} bytes")
+        tags.append((
+            _manifest_int(entry.get("source_phys"), f"tag {index} source_phys"),
+            payload_path.read_bytes(),
+        ))
+    return build_capture(info, info_phys, tags)
+
+
 def build_fixture() -> bytes:
     hhdm = bytearray(40)
     struct.pack_into("<QIHHQQQ", hhdm, 0, BBP_TAG_HHDM, 40, 1, 0, 0x301000, 0, 0)
@@ -499,26 +638,49 @@ def build_fixture() -> bytes:
     struct.pack_into("<HHIQ", info, 112, 1, 1, 2, 0x200000)
     struct.pack_into("<Q", info, 128, 0)
     _pack_checksum(info, INFO_CHECKSUM_OFFSET)
+    return build_capture(
+        bytes(info),
+        0x100000,
+        ((0x200000, bytes(hhdm)), (0x301000, bytes(acpi))),
+    )
 
-    data_offset = align8(DIRECTORY_OFFSET + 2 * DIRECTORY_ENTRY_SIZE)
-    hhdm_offset = data_offset
-    acpi_offset = align8(hhdm_offset + len(hhdm))
-    file_size = acpi_offset + len(acpi)
-    raw = bytearray(file_size)
-    raw[INFO_OFFSET:INFO_OFFSET + INFO_SIZE] = info
-    DIRECTORY_STRUCT.pack_into(raw, DIRECTORY_OFFSET, 0x200000, hhdm_offset, len(hhdm), 0)
-    DIRECTORY_STRUCT.pack_into(
-        raw, DIRECTORY_OFFSET + DIRECTORY_ENTRY_SIZE, 0x301000, acpi_offset, len(acpi), 0
-    )
-    raw[hhdm_offset:hhdm_offset + len(hhdm)] = hhdm
-    raw[acpi_offset:acpi_offset + len(acpi)] = acpi
-    HEADER_STRUCT.pack_into(
-        raw, 0, CAPTURE_MAGIC, 1, 0, HEADER_SIZE, 0, 1, 1, INFO_SIZE, 2,
-        DIRECTORY_ENTRY_SIZE, 0, 0x100000, DIRECTORY_OFFSET, data_offset,
-        file_size, 0, 0,
-    )
-    _pack_checksum(raw, CONTAINER_CHECKSUM_OFFSET)
-    return bytes(raw)
+
+def anonymize_capture(raw: bytes) -> bytes:
+    """Return a deterministic, shareable capture with sensitive payloads zeroed.
+
+    BBPC v1 intentionally preserves physical topology and exact tag bytes.
+    That is useful for evidence, but a raw production capture can contain a
+    hostname, command line, serial number or firmware identifier. Anonymization
+    keeps the INFO/tag/chain structure and every size, zeros the fields that
+    commonly carry identity, reseals all CRCs and never changes the input.
+    """
+    capture = parse_capture(raw)
+    errors, tags, _ = validation(capture)
+    if errors:
+        raise VerificationError("anonymize refused: " + "; ".join(errors))
+
+    mutable = bytearray(raw)
+    info = INFO_OFFSET
+    mutable[info + 24:info + 56] = b"\0" * 32       # bootloader_name
+    mutable[info + 56:info + 72] = b"\0" * 16       # bootloader_version
+    mutable[info + 72:info + 88] = b"\0" * 16       # bootloader_uuid
+    mutable[info + 88:info + 112] = b"\0" * 24      # boot/load/handoff times
+    _pack_region_checksum(mutable, info, INFO_SIZE, INFO_CHECKSUM_OFFSET)
+
+    entries = {entry.source_phys: entry for entry in capture.entries}
+    for tag in tags:
+        if tag.tag_id not in ANONYMIZED_TAGS:
+            continue
+        entry = entries[tag.source_phys]
+        body = entry.payload_offset + TAG_HEADER_SIZE
+        end = entry.payload_offset + tag.tag_size
+        mutable[body:end] = b"\0" * (end - body)
+        _pack_region_checksum(
+            mutable, entry.payload_offset, tag.tag_size, TAG_CHECKSUM_OFFSET
+        )
+
+    _pack_checksum(mutable, CONTAINER_CHECKSUM_OFFSET)
+    return bytes(mutable)
 
 
 def _same_path(input_path: str, output_path: str) -> bool:
@@ -692,6 +854,25 @@ def command_fixture_corrupt(args: argparse.Namespace) -> int:
     return 0
 
 
+def command_anonymize(args: argparse.Namespace) -> int:
+    if _same_path(args.input, args.output):
+        raise CommandError("input and output paths must differ")
+    raw = _read_capture_file(args.input)
+    anonymized = anonymize_capture(raw)
+    atomic_write(args.output, anonymized, args.force)
+    print(f"created anonymized BBPC capture: {args.output}")
+    return 0
+
+
+def command_capture_pack(args: argparse.Namespace) -> int:
+    if _same_path(args.manifest, args.output):
+        raise CommandError("manifest and output paths must differ")
+    capture = pack_capture_manifest(args.manifest)
+    atomic_write(args.output, capture, args.force)
+    print(f"created BBPC capture from manifest: {args.output}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="bbpctl", description="Host-only BBP capture container (BBPC v1) tool"
@@ -716,6 +897,26 @@ def build_parser() -> argparse.ArgumentParser:
     evidence_parser.add_argument("--stream", metavar="PATH", help="write evidence bytes to PATH or -")
     evidence_parser.add_argument("--json", action="store_true")
     evidence_parser.set_defaults(handler=command_evidence)
+
+    anonymize_parser = commands.add_parser(
+        "anonymize", help="zero identity-bearing INFO/tag payloads deterministically"
+    )
+    anonymize_parser.add_argument("input")
+    anonymize_parser.add_argument("output")
+    anonymize_parser.add_argument("--force", action="store_true")
+    anonymize_parser.set_defaults(handler=command_anonymize)
+
+    capture_parser = commands.add_parser(
+        "capture", help="pack raw INFO/tag files into BBPC"
+    )
+    capture_commands = capture_parser.add_subparsers(
+        dest="capture_command", required=True
+    )
+    pack_parser = capture_commands.add_parser("pack")
+    pack_parser.add_argument("manifest")
+    pack_parser.add_argument("output")
+    pack_parser.add_argument("--force", action="store_true")
+    pack_parser.set_defaults(handler=command_capture_pack)
 
     fixture_parser = commands.add_parser("fixture", help="create deterministic test captures")
     fixture_commands = fixture_parser.add_subparsers(dest="fixture_command", required=True)

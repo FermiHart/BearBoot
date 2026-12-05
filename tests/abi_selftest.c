@@ -534,6 +534,28 @@ static void test_bounded_init(void)
           "strict bounded init rejects a wrapping arena extent");
 }
 
+static void test_init_failure_atomic(void)
+{
+    static const struct bbp_info bad;
+    struct bbp_kctx context;
+    struct bbp_kctx before;
+    memset(&context, 0xA5, sizeof(context));
+    before = context;
+    CHECK(bbp_init(&context, &bad) == BBP_ERR_MAGIC,
+          "legacy init rejects malformed INFO");
+    CHECK(memcmp(&context, &before, sizeof(context)) == 0,
+          "legacy init failure publishes no partial context");
+    CHECK(bbp_init_ex(&context, &bad, 0) == BBP_ERR_MAGIC,
+          "legacy init_ex rejects malformed INFO");
+    CHECK(memcmp(&context, &before, sizeof(context)) == 0,
+          "legacy init_ex failure leaves the context untouched");
+    CHECK(bbp_init_win(&context, &bad, 0x0000800000000000ULL, 0, 0)
+          == BBP_ERR_HHDM,
+          "legacy init rejects an HHDM hint in the canonical hole");
+    CHECK(memcmp(&context, &before, sizeof(context)) == 0,
+          "canonical-hole HHDM failure leaves the context untouched");
+}
+
 static void test_array_clamp(void)
 {
     /* A memory-map tag that CLAIMS 1000 entries but only has room for 2.
@@ -708,6 +730,154 @@ static void test_hostile_wrapping_tag_ptr(void)
     CHECK(bbp_find_tag(&k, BBP_TAG_ACPI) == NULL, "wrapping first_tag walk refused (no fault)");
 }
 
+static uint64_t test_tag_crc(const struct bbp_tag_header *tag)
+{
+    static const uint8_t zeros[8] = {0};
+    size_t off = offsetof(struct bbp_tag_header, checksum);
+    uint64_t c = bbp_crc64_init();
+    c = bbp_crc64_update(c, tag, off);
+    c = bbp_crc64_update(c, zeros, 8);
+    c = bbp_crc64_update(c, (const uint8_t *)tag + off + 8,
+                         tag->tag_size - off - 8);
+    return bbp_crc64_final(c);
+}
+
+static void test_walk_crc_budget(void)
+{
+    const size_t big = 16u * 1024u * 1024u;
+    uint8_t *mem = (uint8_t *)malloc(big);
+    struct bbp_tag_header *tag = (struct bbp_tag_header *)mem;
+    struct bbp_info info;
+    CHECK(mem != NULL, "allocate 16 MiB tag");
+    memset(mem, 0, big);
+    memset(&info, 0, sizeof(info));
+    tag->tag_id = BBP_TAG_ACPI;
+    tag->tag_size = (uint32_t)big;
+    tag->tag_version = 1;
+    tag->next_tag = (bbp_phys_t)(uintptr_t)tag;
+    tag->checksum = 0;
+    tag->checksum = test_tag_crc(tag);
+
+    memcpy(info.magic, BBP_INFO_MAGIC, sizeof(BBP_INFO_MAGIC) - 1);
+    info.version_major = BBP_VERSION_MAJOR;
+    info.info_size = sizeof(info);
+    info.tag_count = 1;
+    info.first_tag = (bbp_phys_t)(uintptr_t)tag;
+    info.checksum = test_info_crc(&info);
+
+    struct bbp_kctx k;
+    CHECK(bbp_init(&k, &info) == BBP_OK, "budget test INFO validates");
+    int count = 0;
+    uint32_t visited = bbp_for_each_tag(&k, dummy_cb, &count);
+    CHECK(visited == 4 && count == 4,
+          "cumulative tag-byte budget stops a repeated 16 MiB chain (%u/%d)",
+          visited, count);
+    free(mem);
+}
+
+static void test_builder_hardening(void)
+{
+    struct bbp_builder b;
+    struct bbp_info *info = (struct bbp_info *)arena;
+    memset(arena, 0, sizeof(arena));
+    bbp_builder_init(&b, arena + 1,
+                     (bbp_phys_t)(uintptr_t)(arena + sizeof(*info)),
+                     sizeof(arena) - sizeof(*info) - 1);
+    CHECK(b.overflow, "builder rejects a misaligned virtual arena base");
+
+    memset(arena, 0, sizeof(arena));
+    bbp_builder_init(&b, arena + sizeof(*info),
+                     (bbp_phys_t)(uintptr_t)(arena + sizeof(*info)),
+                     sizeof(arena) - sizeof(*info));
+    struct bbp_tag_acpi *a = bbp_alloc_tag(&b, BBP_TAG_ACPI, 1, sizeof(*a));
+    CHECK(a != NULL, "allocated ACPI tag");
+    a->rsdp_address = 0xE0000;
+    a->header.next_tag = b.arena_phys + b.used + 8u;
+    {
+        uint8_t before[sizeof(arena)];
+        memcpy(before, arena, sizeof(arena));
+        CHECK(bbp_builder_finalize(&b, info,
+                                   (bbp_phys_t)(uintptr_t)info) == 0,
+              "builder rejects a next_tag outside the arena");
+        CHECK(memcmp(before, arena, sizeof(arena)) == 0,
+              "failed builder finalize leaves every tag byte untouched");
+    }
+
+    /* A truncated chain must not re-seal an earlier valid prefix. */
+    memset(arena, 0, sizeof(arena));
+    bbp_builder_init(&b, arena + sizeof(*info),
+                     (bbp_phys_t)(uintptr_t)(arena + sizeof(*info)),
+                     sizeof(arena) - sizeof(*info));
+    a = bbp_alloc_tag(&b, BBP_TAG_ACPI, 1, sizeof(*a));
+    a->rsdp_address = 0xE0000;
+    {
+        struct bbp_tag_hhdm *h = bbp_alloc_tag(
+            &b, BBP_TAG_HHDM, 1, sizeof(*h));
+        uint8_t before[sizeof(arena)];
+        h->offset = 0;
+        b.tag_count = 3; /* actual chain has only two tags */
+        memcpy(before, arena, sizeof(arena));
+        CHECK(bbp_builder_finalize(&b, info,
+                                   (bbp_phys_t)(uintptr_t)info) == 0,
+              "builder rejects a prematurely terminated tag chain");
+        CHECK(memcmp(before, arena, sizeof(arena)) == 0,
+              "truncated chain does not seal a partial prefix");
+    }
+
+    struct bbp_tag_header short_tag;
+    memset(&short_tag, 0, sizeof(short_tag));
+    short_tag.tag_size = sizeof(short_tag) - 1u;
+    uint32_t out_count = 99;
+    CHECK(bbp_tag_array(&short_tag, sizeof(short_tag), 4, 10, &out_count) == NULL,
+          "short tag array returns NULL");
+    CHECK(out_count == 0, "short tag array count is zero");
+}
+
+static void test_hhdm_strict_and_virtual_window(void)
+{
+    struct bbp_builder b;
+    struct bbp_info *info = (struct bbp_info *)arena;
+    memset(arena, 0, sizeof(arena));
+    bbp_builder_init(&b, arena + sizeof(*info),
+                     (bbp_phys_t)(uintptr_t)(arena + sizeof(*info)),
+                     sizeof(arena) - sizeof(*info));
+    struct bbp_tag_hhdm *h = bbp_alloc_tag(&b, BBP_TAG_HHDM, 1, sizeof(*h));
+    h->offset = 0x200000;
+    bbp_builder_finalize(&b, info, (bbp_phys_t)(uintptr_t)info);
+
+    struct bbp_kctx k;
+    CHECK(bbp_init_bounded(&k, info, 0,
+                           (bbp_phys_t)(uintptr_t)(arena + sizeof(*info)),
+                           sizeof(arena) - sizeof(*info)) == BBP_OK,
+          "legacy bounded init adopts a valid producer HHDM offset");
+    CHECK(k.hhdm_offset == 0x200000,
+          "legacy bounded init preserves BBP v1.1 HHDM behavior");
+    CHECK(bbp_init_bounded_strict(&k, info, 0,
+                                  (bbp_phys_t)(uintptr_t)(arena + sizeof(*info)),
+                                  sizeof(arena) - sizeof(*info)) == BBP_ERR_HHDM,
+          "strict bounded init rejects a nonzero producer HHDM offset");
+
+    memset(arena, 0, sizeof(arena));
+    bbp_builder_init(&b, arena + sizeof(*info),
+                     (bbp_phys_t)(uintptr_t)(arena + sizeof(*info)),
+                     sizeof(arena) - sizeof(*info));
+    struct bbp_tag_acpi *a = bbp_alloc_tag(&b, BBP_TAG_ACPI, 1, sizeof(*a));
+    a->rsdp_address = 0xE0000;
+    bbp_builder_finalize(&b, info, (bbp_phys_t)(uintptr_t)info);
+    CHECK(bbp_init_bounded(&k, info, 0,
+                           (bbp_phys_t)(uintptr_t)(arena + sizeof(*info)),
+                           sizeof(arena) - sizeof(*info)) == BBP_OK,
+          "strict bounded init accepts identity mapping");
+    CHECK(bbp_set_hhdm_window(&k, 0, 4096) == BBP_OK,
+          "set a page-aligned virtual direct-map window");
+    CHECK(bbp_find_tag(&k, BBP_TAG_ACPI) == NULL,
+          "tag outside the virtual direct-map window is rejected");
+    CHECK(bbp_set_hhdm_window(&k, 0, 0) == BBP_OK,
+          "disable the virtual direct-map window");
+    CHECK(bbp_find_tag(&k, BBP_TAG_ACPI) != NULL,
+          "tag visible again after disabling the virtual window");
+}
+
 int main(void)
 {
     /* Arm the hang watchdog FIRST: install the SIGALRM handler and set the
@@ -734,9 +904,14 @@ int main(void)
     RUN(test_walk_window_extent);
     RUN(test_hhdm_hint_is_authoritative);
     RUN(test_bounded_init);
+    RUN(test_init_failure_atomic);
     RUN(test_array_clamp);
     RUN(test_verify_blob);
     RUN(test_hostile_wrapping_tag_ptr);
+    printf("-- hardening regressions --\n");
+    RUN(test_walk_crc_budget);
+    RUN(test_builder_hardening);
+    RUN(test_hhdm_strict_and_virtual_window);
     printf("-- evidence (SDK 1.2) --\n");
     RUN(test_evidence);
 

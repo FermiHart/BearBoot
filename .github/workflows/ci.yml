@@ -26,8 +26,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - name: Install toolchain
-        run: sudo apt-get update && sudo apt-get install -y build-essential clang lld openssl gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu gcc-riscv64-linux-gnu binutils-riscv64-linux-gnu ovmf qemu-system-arm qemu-system-misc qemu-system-x86 swtpm
+        run: |
+          sudo apt-get update && sudo apt-get install -y build-essential clang lld openssl gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu gcc-riscv64-linux-gnu binutils-riscv64-linux-gnu ovmf qemu-system-arm qemu-system-misc qemu-system-x86 swtpm
+          if ! command -v qemu-system-riscv64 >/dev/null 2>&1; then
+            sudo apt-get install -y qemu-system-riscv
+          fi
       - name: Install Rust SDK gates
         run: |
           rustup component add rustfmt clippy
@@ -77,16 +83,11 @@ jobs:
         run: |
           base="${{ github.event.pull_request.base.sha }}"
           head="${{ github.event.pull_request.head.sha }}"
-          # The frozen contract. A port PR should never change these; a change
-          # here is a deliberate ABI decision, not a routine contribution.
-          frozen='^(include/bbp/(bbp\.h|bbp_crc64\.h|bbp_osif\.h)|kernel/bbp_kernel\.c|kernel/bbp_kernel\.h|bootloader/bbp_build\.c|bootloader/bbp_build\.h)'
-          changed="$(git diff --name-only "$base" "$head")"
-          hits="$(echo "$changed" | grep -E "$frozen" || true)"
-          if [ -n "$hits" ]; then
-            echo "::error title=Frozen core touched::This PR modifies the ABI-frozen core:"
-            echo "$hits" | sed 's/^/  /'
-            echo "The BBP v1.1 contract is frozen. Use a separately approved ABI process for any change."
-            exit 1
+          checker="$(mktemp)"
+          if git cat-file -e "$base:tools/check_frozen_abi.py" 2>/dev/null; then
+            git show "$base:tools/check_frozen_abi.py" > "$checker"
           else
-            echo "OK: PR does not touch the ABI-frozen core."
+            cp tools/check_frozen_abi.py "$checker"
           fi
+          python3 "$checker" --base-rev "$base" --head-rev "$head"
+          rm -f "$checker"
