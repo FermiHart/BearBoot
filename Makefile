@@ -58,7 +58,7 @@ V2_HEADERS := include/bbp/bbp_v2.h include/bbp/bbp_v2_profile.h bridge/bbp_bridg
 .PHONY: all test abi freestanding kernel fuzz check clean qemu qemu-aarch64 \
 	qemu-riscv64 \
 	uefi qemu-uefi qemu-uefi-loader qemu-uefi-tcg2 \
-	importers-test bbpctl-test ports-check readme-art verify-readme verify-site \
+	importers-test bbpctl-test handoff-replay-test abi-guard-test ports-check readme-art verify-readme verify-site \
 	site-preview sdk-c-test sdk-package-test sdk-rust-test sdk-rust-msrv-test \
 	sdk-check sdk-package release-metadata-test v2-test
 
@@ -67,7 +67,7 @@ V2_HEADERS := include/bbp/bbp_v2.h include/bbp/bbp_v2_profile.h bridge/bbp_bridg
 	security-collector-test tpm2-response-test tpm2-measure-test \
 	auth-envelope-test auth2-test \
 	rollback-test evidence-check port-inventory-test ports-hosted-check \
-	handoff-replay-test
+	handoff-replay-test abi-guard-test
 
 .PHONY: release-policy-test pqc-check pqc-tool-test pqc-portability pqc-bench audit-packet crc64-table-check
 
@@ -428,6 +428,9 @@ bbpctl-test:
 
 handoff-replay-test:
 	$(PYTHON) tests/test_handoff_replay.py
+
+abi-guard-test:
+	$(PYTHON) tests/test_abi_guard.py
 
 # ---- versioned SDK, extracted onboarding, and no_std Rust parity ------------
 sdk-c-test:

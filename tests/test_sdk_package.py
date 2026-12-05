@@ -120,6 +120,7 @@ CARGO_PACKAGE_FILES = {
     "LICENSE",
     "README.md",
     "examples/auth_envelope.rs",
+    "examples/handoff_replay.rs",
     "examples/v2_profile.rs",
     "src/auth.rs",
     "src/crc.rs",

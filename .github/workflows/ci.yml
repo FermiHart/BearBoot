@@ -83,43 +83,11 @@ jobs:
         run: |
           base="${{ github.event.pull_request.base.sha }}"
           head="${{ github.event.pull_request.head.sha }}"
-          # The frozen contract is the public wire/consumer ABI, not the
-          # implementation of the parser, builder or CRC engine. CONTRIBUTING.md
-          # explicitly routes parser/builder hardening through those files.
-          # Compare preprocessed declarations and BBP constants so comment-only
-          # edits remain possible while structural or constant drift is caught.
-          tmp="$(mktemp -d)"
-          trap 'rm -rf "$tmp"' EXIT
-          for side in base head; do
-            mkdir -p "$tmp/$side/bbp"
-            for header in bbp.h bbp_osif.h; do
-              git show "$([ "$side" = base ] && echo "$base" || echo "$head"):include/bbp/$header" \
-                > "$tmp/$side/bbp/$header"
-              cc -E -P -I"$tmp/$side" "$tmp/$side/bbp/$header" \
-                > "$tmp/$side/$header.decls"
-              cc -dM -E -I"$tmp/$side" "$tmp/$side/bbp/$header" \
-                | grep '^#define BBP_' | sort > "$tmp/$side/$header.macros"
-            done
-          done
-          hits=""
-          for header in bbp.h bbp_osif.h; do
-            if ! diff -u "$tmp/base/$header.decls" "$tmp/head/$header.decls" \
-                 > "$tmp/$header.decls.diff"; then
-              hits="$hits $header declarations"
-            fi
-            if ! diff -u "$tmp/base/$header.macros" "$tmp/head/$header.macros" \
-                 > "$tmp/$header.macros.diff"; then
-              hits="$hits $header constants"
-            fi
-          done
-          if [ -n "$hits" ]; then
-            echo "::error title=Frozen ABI changed::This PR changes the ABI-frozen contract:"
-            echo "$hits"
-            for diff in "$tmp"/*.diff; do
-              [ -s "$diff" ] && cat "$diff"
-            done
-            echo "The BBP v1.1 contract is frozen. Use a separately approved ABI process for any change."
-            exit 1
+          checker="$(mktemp)"
+          if git cat-file -e "$base:tools/check_frozen_abi.py" 2>/dev/null; then
+            git show "$base:tools/check_frozen_abi.py" > "$checker"
           else
-            echo "OK: PR does not touch the ABI-frozen core."
+            cp tools/check_frozen_abi.py "$checker"
           fi
+          python3 "$checker" --base-rev "$base" --head-rev "$head"
+          rm -f "$checker"
