@@ -8,6 +8,7 @@ import json
 import re
 import socket
 import struct
+import time
 from pathlib import Path
 
 
@@ -87,11 +88,24 @@ def read_pcr_response(channel: socket.socket) -> tuple[int, bytes]:
     return parse_pcr_read(response)
 
 
+def connect_unix(path: Path, timeout: float = 5.0) -> socket.socket:
+    deadline = time.monotonic() + timeout
+    while True:
+        channel = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        channel.settimeout(5.0)
+        try:
+            channel.connect(str(path))
+            return channel
+        except OSError:
+            channel.close()
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
 def query_swtpm_data(data_path: Path) -> tuple[int, bytes]:
-    data = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    data.settimeout(5.0)
+    data = connect_unix(data_path)
     try:
-        data.connect(str(data_path))
         data.sendall(build_pcr_read_command())
         return read_pcr_response(data)
     finally:
@@ -99,12 +113,11 @@ def query_swtpm_data(data_path: Path) -> tuple[int, bytes]:
 
 
 def query_swtpm(control_path: Path) -> tuple[int, bytes]:
-    control = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    control = connect_unix(control_path)
     control.settimeout(5.0)
     command_channel, passed_channel = socket.socketpair()
     command_channel.settimeout(5.0)
     try:
-        control.connect(str(control_path))
         descriptors = array.array("i", [passed_channel.fileno()])
         control.sendmsg(
             [struct.pack(">I", CMD_SET_DATAFD)],
@@ -173,7 +186,7 @@ def main() -> int:
         "efi_pcr16_after": serial_after.hex(),
         "independent_swtpm_pcr16": socket_pcr.hex(),
         "tpm_update_counter": update_counter,
-        "efi_exit_status": 33,
+        "termination": "host-killed-after-serial",
         "bbp_security_bounded_validation": True,
         "secure_boot_or_identity_claims": False,
     }

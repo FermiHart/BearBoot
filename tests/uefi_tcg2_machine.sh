@@ -6,7 +6,6 @@ BUILD="$ROOT/build/uefi-tcg2"
 ESP="$BUILD/esp"
 STATE="$BUILD/swtpm-state"
 CONTROL="$BUILD/swtpm-control.sock"
-DATA="$BUILD/swtpm-data.sock"
 PIDFILE="$BUILD/swtpm.pid"
 SERIAL="$BUILD/serial.log"
 OVMF_CODE=${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}
@@ -15,8 +14,13 @@ VARS="$BUILD/OVMF_VARS.test.fd"
 CC=${HOSTCC:-cc}
 UEFI_CC=${UEFI_CC:-clang}
 UEFI_LD=${UEFI_LD:-lld-link}
+QEMU_PID=""
 
 cleanup() {
+    if [[ -n "$QEMU_PID" ]] && kill -0 "$QEMU_PID" 2>/dev/null; then
+        kill -KILL "$QEMU_PID" 2>/dev/null || true
+        wait "$QEMU_PID" 2>/dev/null || true
+    fi
     if [[ -s "$PIDFILE" ]]; then
         timeout --foreground -k 1 5 kill "$(<"$PIDFILE")" 2>/dev/null || true
     fi
@@ -72,59 +76,83 @@ timeout --foreground -k 2 30 "$UEFI_LD" /subsystem:efi_application \
 timeout --foreground -k 2 10 swtpm socket --tpm2 \
     --tpmstate "dir=$STATE" \
     --ctrl "type=unixio,path=$CONTROL" \
-    --server "type=unixio,path=$DATA" \
     --pid "file=$PIDFILE" \
     --log "file=$BUILD/swtpm.log,level=5" --daemon
 for _ in {1..50}; do
-    [[ -S "$CONTROL" && -S "$DATA" && -s "$PIDFILE" ]] && break
+    [[ -S "$CONTROL" && -s "$PIDFILE" ]] && break
     sleep 0.1
 done
-[[ -S "$CONTROL" && -S "$DATA" && -s "$PIDFILE" ]] || {
-    echo "BLOCKED: swtpm control/data sockets did not become ready" >&2
+[[ -S "$CONTROL" && -s "$PIDFILE" ]] || {
+    echo "BLOCKED: swtpm control socket did not become ready" >&2
     exit 1
 }
 
-set +e
-timeout --foreground -k 5 60 qemu-system-x86_64 \
+# The guest ends in a halt loop after writing PASS/FAIL. Keep QEMU alive until
+# the host has observed the marker, then kill it without letting QEMU send the
+# swtpm control CMD_SHUTDOWN. That preserves the independent PCR query path.
+qemu-system-x86_64 \
     -accel tcg -machine q35 -m 256M \
     -drive "if=pflash,unit=0,format=raw,readonly=on,file=$OVMF_CODE" \
     -drive "if=pflash,unit=1,format=raw,file=$VARS" \
     -drive "format=raw,file=fat:rw:$ESP" \
     -boot order=c,menu=off -display none -monitor none \
     -serial "file:$SERIAL" -nic none -no-reboot \
-    -chardev "socket,id=chrtpm,path=$DATA" \
+    -chardev "socket,id=chrtpm,path=$CONTROL" \
     -tpmdev emulator,id=tpm0,chardev=chrtpm \
-    -device tpm-tis,tpmdev=tpm0 \
-    -device isa-debug-exit,iobase=0xf4,iosize=0x04
-qemu_status=$?
-set -e
+    -device tpm-tis,tpmdev=tpm0 &
+QEMU_PID=$!
+
+seen=0
+for _ in {1..600}; do
+    if [[ -f "$SERIAL" ]]; then
+        tr -d '\r' < "$SERIAL" > "$SERIAL.text"
+        if grep -Fq 'BBP-UEFI-TCG2: FAIL:' "$SERIAL.text"; then
+            seen=1
+            break
+        fi
+        if grep -Fq 'BBP-UEFI-TCG2: PASS' "$SERIAL.text"; then
+            seen=1
+            break
+        fi
+    fi
+    if ! kill -0 "$QEMU_PID" 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if kill -0 "$QEMU_PID" 2>/dev/null; then
+    kill -KILL "$QEMU_PID" 2>/dev/null || true
+fi
+wait "$QEMU_PID" 2>/dev/null || true
+QEMU_PID=""
 
 if [[ -f "$SERIAL" ]]; then
-    timeout --foreground -k 2 5 tr -d '\r' < "$SERIAL"
+    tr -d '\r' < "$SERIAL" > "$SERIAL.text"
+    cat "$SERIAL.text"
 fi
-if [[ $qemu_status -eq 124 || $qemu_status -eq 137 ]]; then
-    echo "BLOCKED: OVMF/QEMU exceeded the 60 second hard timeout" >&2
+if grep -Fq 'BBP-UEFI-TCG2: FAIL:' "$SERIAL.text" 2>/dev/null; then
+    echo "FAILED: EFI app reported failure" >&2
     exit 1
 fi
-if [[ $qemu_status -ne 33 ]]; then
-    printf 'FAILED: OVMF guest status %d, expected 33\n' "$qemu_status" >&2
-    if [[ -f "$SERIAL" ]] && grep -Fq \
-        'BBP-UEFI-TCG2: FAIL: EFI_TCG2_PROTOCOL not found' "$SERIAL"; then
+if [[ $seen -ne 1 ]] || ! grep -Fq 'BBP-UEFI-TCG2: PASS' "$SERIAL.text" 2>/dev/null; then
+    echo "FAILED: OVMF/QEMU did not reach the serial PASS marker within 60s" >&2
+    if [[ -f "$SERIAL.text" ]] && grep -Fq \
+        'BBP-UEFI-TCG2: FAIL: EFI_TCG2_PROTOCOL not found' "$SERIAL.text"; then
         echo "BLOCKED: installed OVMF does not expose EFI_TCG2_PROTOCOL" >&2
     fi
     exit 1
 fi
-grep -Fq 'BBP-UEFI-TCG2: PASS' "$SERIAL" || {
-    echo "FAILED: serial log lacks EFI machine PASS" >&2
+
+for _ in {1..50}; do
+    [[ -S "$CONTROL" ]] && break
+    sleep 0.1
+done
+[[ -S "$CONTROL" ]] || {
+    echo "FAILED: swtpm control socket disappeared before PCR verification" >&2
     exit 1
 }
-if grep -Fq 'BBP-UEFI-TCG2: FAIL:' "$SERIAL"; then
-    echo "FAILED: EFI app reported failure" >&2
-    exit 1
-fi
-
 timeout --foreground -k 2 15 python3 "$ROOT/tests/uefi_tcg2_verify.py" \
-    --data "$DATA" --serial "$SERIAL" \
+    --control "$CONTROL" --serial "$SERIAL" \
     --output "$BUILD/pcr-evidence.json" | tee "$BUILD/host-verification.log"
 printf 'Evidence: %s\n' "$SERIAL"
 printf 'Evidence: %s\n' "$BUILD/pcr-evidence.json"
