@@ -7,6 +7,10 @@ session; the harness exposes no writable sidebar TODO API.
 
 - BearBoot core, conformance, evidence and the first SecureBox candidate are
   implemented in this workspace.
+- SecureBox validation uses the managed BEmu DEV-LAB/KVM harnesses, never QEMU
+  as a substitute. Take a clean snapshot before boot/runtime changes and run
+  `bmake -C bemu test`. If `/dev/kvm` is unavailable, record the execution as
+  blocked; hosted tests and Bear compilation are not a BEmu PASS.
 - The owner pulls released BearBoot revisions into TinaLinux, Beyond and
   Sigilos and performs those system-level validations.
 - Existing deployments are production regression inputs, not disposable test
@@ -32,8 +36,9 @@ session; the harness exposes no writable sidebar TODO API.
   floor, rotation/revocation and power-failure/corruption recovery tests.
 - [ ] **6. Fault injection and crypto hardening.** Fail-open resistance,
   redundant decision checks, host signing side-channel and secret hygiene.
-- [ ] **7. Real integrations and hardware.** SecureBox first candidate in this
-  workspace; owner validation in TinaLinux, Beyond and Sigilos with raw logs.
+- [ ] **7. Real integrations and hardware.** SecureBox first candidate through
+  managed BEmu DEV-LAB/KVM snapshots and `bmake -C bemu test`; owner validation
+  in TinaLinux, Beyond and Sigilos with raw logs.
 - [ ] **8. Supply chain and release.** Hermetic reproducible builds, SBOM,
   provenance, signed artifacts and offline key-ceremony tooling.
 - [ ] **9. Conformance and adoption kit.** Independent verifier, versioned
@@ -57,7 +62,7 @@ RISC-V QEMU package split (`qemu-system-riscv` on releases where
 | 4 | pending | UEFI verify-only integration and tamper tests. |
 | 5 | pending | TPM/power-failure matrix. |
 | 6 | pending | Fault-injection and secret-path evidence. |
-| 7 | pending | SecureBox candidate first; owner validation for the other systems. |
+| 7 | blocked in this workspace | `/dev/kvm` and `bmake` are unavailable here, so no BEmu PASS is claimed. Prepare the SecureBox candidate and run `bmake -C bemu test` on a KVM-capable host; owner validation for TinaLinux, Beyond and Sigilos. |
 | 8 | pending | Independent rebuild and provenance verification. |
 | 9 | pending | External integrator dry run. |
 | 10 | pending | Final release candidate and external-audit handoff. |
