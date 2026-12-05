@@ -31,6 +31,7 @@ static void bbp_memcpy(void *d, const void *s, size_t n)
 static uint64_t bbp_crc_skip(const void *base, size_t len, size_t off)
 {
     static const uint8_t zeros[8] = {0};
+    if (!base || len < off + 8) return 0;
     uint64_t c = bbp_crc64_init();
     c = bbp_crc64_update(c, base, off);
     c = bbp_crc64_update(c, zeros, 8);
@@ -56,6 +57,8 @@ void bbp_builder_init(struct bbp_builder *b, void *arena,
         b->overflow = 1;
     if (arena && (arena_phys == 0 || (arena_phys & 7u) != 0
                   || arena_phys >= BBP_BUILDER_MAX_PHYS))
+        b->overflow = 1;
+    if (arena && ((uintptr_t)arena & 7u) != 0)
         b->overflow = 1;
 }
 
@@ -120,16 +123,47 @@ void *bbp_alloc_tag(struct bbp_builder *b, uint64_t tag_id,
 
 void bbp_seal_tag(struct bbp_builder *b, void *tag)
 {
-    (void)b;
     struct bbp_tag_header *h = (struct bbp_tag_header *)tag;
+    uintptr_t address;
+    uintptr_t base;
+    size_t offset;
+    if (!b || !tag || !b->arena) return;
+    if (b->used > b->capacity) { b->overflow = 1; return; }
+    base = (uintptr_t)b->arena;
+    address = (uintptr_t)tag;
+    if (address < base || address - base > (uintptr_t)b->used) {
+        b->overflow = 1;
+        return;
+    }
+    offset = (size_t)(address - base);
+    if (b->used - offset < sizeof(*h)) {
+        b->overflow = 1;
+        return;
+    }
+    if (h->tag_size < sizeof(*h) || h->tag_size > BBP_BUILDER_MAX_TAG ||
+        h->tag_size > b->used - offset) {
+        b->overflow = 1;
+        return;
+    }
     h->checksum = bbp_crc_skip(h, h->tag_size,
                                offsetof(struct bbp_tag_header, checksum));
 }
 
-/* Translate a phys addr inside the builder arena to its virtual pointer. */
-static void *builder_phys_to_virt(struct bbp_builder *b, bbp_phys_t p)
+/* Translate a phys addr inside the builder arena to its virtual pointer.
+ * The full 64-bit delta is checked before narrowing to size_t so a corrupted
+ * next_tag cannot alias a low arena offset on a 32-bit bootloader. */
+static void *builder_phys_to_virt(struct bbp_builder *b, bbp_phys_t p,
+                                  size_t *out_offset)
 {
-    return b->arena + (size_t)(p - b->arena_phys);
+    bbp_phys_t delta;
+    size_t offset;
+    if (!b || !b->arena || p < b->arena_phys) return (void *)0;
+    delta = p - b->arena_phys;
+    if (delta > (bbp_phys_t)b->used) return (void *)0;
+    offset = (size_t)delta;
+    if (b->used - offset < sizeof(struct bbp_tag_header)) return (void *)0;
+    if (out_offset) *out_offset = offset;
+    return b->arena + offset;
 }
 
 bbp_phys_t bbp_arena_strdup_n(struct bbp_builder *b, const char *s,
@@ -187,11 +221,43 @@ bbp_phys_t bbp_builder_finalize(struct bbp_builder *b, struct bbp_info *info,
     /* Re-seal EVERY tag now that the chain (next_tag) is fully wired. A tag's
      * next_tag is written when its successor is appended, AFTER any earlier
      * bbp_seal_tag() call — so the authoritative CRC can only be computed once
-     * the list is complete. Walk the arena from the first tag and seal each. */
+     * the list is complete. Validate the complete chain before touching any
+     * byte, then seal; malformed chains must be failure-atomic. */
     bbp_phys_t cur = b->first_phys;
+    uint32_t sealed = 0;
     while (cur) {
+        struct bbp_tag_header *h;
+        size_t offset;
+        if ((cur & 7u) != 0 || sealed >= b->tag_count) {
+            b->overflow = 1;
+            return 0;
+        }
+        h = (struct bbp_tag_header *)builder_phys_to_virt(b, cur, &offset);
+        if (!h || h->tag_size < sizeof(*h) ||
+            h->tag_size > BBP_BUILDER_MAX_TAG ||
+            h->tag_size > b->used - offset) {
+            b->overflow = 1;
+            return 0;
+        }
+        sealed++;
+        cur = h->next_tag;
+    }
+    if (sealed != b->tag_count) {
+        b->overflow = 1;
+        return 0;
+    }
+
+    cur = b->first_phys;
+    while (cur) {
+        size_t offset;
         struct bbp_tag_header *h =
-            (struct bbp_tag_header *)builder_phys_to_virt(b, cur);
+            (struct bbp_tag_header *)builder_phys_to_virt(b, cur, &offset);
+        if (!h || h->tag_size < sizeof(*h) ||
+            h->tag_size > BBP_BUILDER_MAX_TAG ||
+            h->tag_size > b->used - offset) {
+            b->overflow = 1;
+            return 0;
+        }
         h->checksum = bbp_crc_skip(h, h->tag_size,
                                    offsetof(struct bbp_tag_header, checksum));
         cur = h->next_tag;

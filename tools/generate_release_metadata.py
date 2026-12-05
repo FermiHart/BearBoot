@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Generate deterministic BearBoot release support and SPDX metadata."""
 
+from __future__ import annotations
+
 import argparse
 from datetime import datetime, timezone
 import hashlib

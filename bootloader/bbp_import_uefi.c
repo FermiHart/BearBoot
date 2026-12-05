@@ -43,7 +43,7 @@ static uint32_t uefi_memory_type(uint32_t type)
     }
 }
 
-static uint32_t uefi_attributes(uint64_t attributes)
+static uint32_t uefi_attributes(uint32_t bbp_type, uint64_t attributes)
 {
     const uint64_t EFI_MEMORY_UC = 1ULL << 0;
     const uint64_t EFI_MEMORY_WC = 1ULL << 1;
@@ -53,18 +53,47 @@ static uint32_t uefi_attributes(uint64_t attributes)
     const uint64_t EFI_MEMORY_RP = 1ULL << 13;
     const uint64_t EFI_MEMORY_XP = 1ULL << 14;
     const uint64_t EFI_MEMORY_RO = 1ULL << 17;
-    uint32_t result = 0;
-    if ((attributes & EFI_MEMORY_RP) == 0) result |= BBP_MEM_ATTR_READABLE;
+    uint32_t access = 0;
+    uint32_t cache = 0;
+    uint32_t allowed;
+    if ((attributes & EFI_MEMORY_RP) == 0) access |= BBP_MEM_ATTR_READABLE;
     if ((attributes & EFI_MEMORY_RO) == 0)
-        result |= BBP_MEM_ATTR_WRITABLE;
-    if ((attributes & EFI_MEMORY_XP) == 0) result |= BBP_MEM_ATTR_EXECUTABLE;
+        access |= BBP_MEM_ATTR_WRITABLE;
+    if ((attributes & EFI_MEMORY_XP) == 0) access |= BBP_MEM_ATTR_EXECUTABLE;
     if ((attributes & (EFI_MEMORY_WB | EFI_MEMORY_WT)) != 0)
-        result |= BBP_MEM_ATTR_CACHED;
+        cache |= BBP_MEM_ATTR_CACHED;
     if ((attributes & EFI_MEMORY_WC) != 0)
-        result |= BBP_MEM_ATTR_WRITE_COMBINE;
+        cache |= BBP_MEM_ATTR_WRITE_COMBINE;
     if ((attributes & (EFI_MEMORY_UC | EFI_MEMORY_UCE)) != 0)
-        result |= BBP_MEM_ATTR_UNCACHED;
-    return result;
+        cache |= BBP_MEM_ATTR_UNCACHED;
+
+    /*
+     * UEFI describes firmware memory capabilities, not permission to use a
+     * range as RAM. Keep the historical attribute-derived mapping for usable
+     * RAM classes, but never let a non-usable type turn all-zero attributes
+     * (or XP/RO/RP being clear) into writable/executable memory. Cacheability
+     * hints are preserved independently because they grant no access.
+     */
+    switch (bbp_type) {
+    case BBP_MEM_USABLE:
+    case BBP_MEM_BOOTLOADER_RECLAIM:
+    case BBP_MEM_KERNEL_AND_MODULES:
+        allowed = BBP_MEM_ATTR_READABLE | BBP_MEM_ATTR_WRITABLE
+                | BBP_MEM_ATTR_EXECUTABLE;
+        break;
+    case BBP_MEM_PERSISTENT:
+        allowed = BBP_MEM_ATTR_READABLE | BBP_MEM_ATTR_WRITABLE;
+        break;
+    case BBP_MEM_ACPI_RECLAIMABLE:
+    case BBP_MEM_ACPI_NVS:
+        allowed = BBP_MEM_ATTR_READABLE;
+        break;
+    default:
+        /* RESERVED, BAD_MEMORY, DEVICE_IO and unknown types: no RAM access. */
+        allowed = 0;
+        break;
+    }
+    return (access & allowed) | cache;
 }
 
 static bbp_import_status validate_acpi(const struct bbp_import_acpi *acpi)
@@ -81,8 +110,8 @@ static bbp_import_status validate_acpi(const struct bbp_import_acpi *acpi)
     return BBP_IMPORT_OK;
 }
 
-static bbp_import_status validate_memory_map(const struct bbp_uefi_snapshot *s,
-                                             uint64_t *out_count)
+static bbp_import_status memory_map_shape(const struct bbp_uefi_snapshot *s,
+                                         uint64_t *out_count)
 {
     uint64_t count;
     if (s->memory_map == NULL || s->memory_map_bytes == 0)
@@ -100,6 +129,13 @@ static bbp_import_status validate_memory_map(const struct bbp_uefi_snapshot *s,
     count = s->memory_map_bytes / (size_t)s->descriptor_stride;
     if (count == 0 || count > BBP_IMPORT_U32_MAX)
         return BBP_IMPORT_ERR_COUNT;
+    *out_count = count;
+    return BBP_IMPORT_OK;
+}
+
+static bbp_import_status validate_memory_map_entries(
+    const struct bbp_uefi_snapshot *s, uint64_t count)
+{
     for (uint64_t i = 0; i < count; i++) {
         const uint8_t *entry = (const uint8_t *)s->memory_map
                              + (size_t)i * (size_t)s->descriptor_stride;
@@ -112,7 +148,6 @@ static bbp_import_status validate_memory_map(const struct bbp_uefi_snapshot *s,
         if (!bbp_import_phys_range_valid(base, length))
             return BBP_IMPORT_ERR_RANGE;
     }
-    *out_count = count;
     return BBP_IMPORT_OK;
 }
 
@@ -144,7 +179,8 @@ static void emit_memory_map(struct bbp_builder *builder,
         entries[i].base = read_u64(source + 8);
         entries[i].length = read_u64(source + 24) * 4096u;
         entries[i].type = uefi_memory_type(read_u32(source));
-        entries[i].attributes = uefi_attributes(read_u64(source + 32));
+        entries[i].attributes = uefi_attributes(entries[i].type,
+                                                read_u64(source + 32));
     }
 }
 
@@ -255,18 +291,30 @@ bbp_import_status bbp_import_uefi_hobs(struct bbp_builder *builder,
         return BBP_IMPORT_ERR_FLAGS;
     status = bbp_import_plan_begin(builder, &plan);
     if (status != BBP_IMPORT_OK) return status;
+    if ((snapshot->present & BBP_IMPORT_HAS_HHDM) != 0
+        && !bbp_import_hhdm_offset_valid(snapshot->hhdm_offset))
+        return BBP_IMPORT_ERR_RANGE;
     needs_map = (snapshot->present
         & (BBP_IMPORT_HAS_MEMORY_MAP | BBP_IMPORT_HAS_EFI)) != 0;
     if (needs_map) {
         if (bbp_import_ranges_overlap(snapshot->memory_map,
                 snapshot->memory_map_bytes, builder->arena, builder->capacity))
             return BBP_IMPORT_ERR_RANGE;
-        status = validate_memory_map(snapshot, &map_count);
+        status = memory_map_shape(snapshot, &map_count);
         if (status != BBP_IMPORT_OK) return status;
-    }
-    if ((snapshot->present & BBP_IMPORT_HAS_MEMORY_MAP) != 0) {
-        status = bbp_import_array_tag_size(sizeof(struct bbp_tag_memory_map),
-            map_count, sizeof(struct bbp_memory_entry), &map_tag_size);
+        /* Size and preflight the output array before walking descriptors. */
+        if ((snapshot->present & BBP_IMPORT_HAS_MEMORY_MAP) != 0) {
+            status = bbp_import_preflight_array_tag(builder, &plan,
+                sizeof(struct bbp_tag_memory_map), map_count,
+                sizeof(struct bbp_memory_entry), &map_tag_size);
+            if (status != BBP_IMPORT_OK) return status;
+        }
+        if ((snapshot->present & BBP_IMPORT_HAS_EFI) != 0) {
+            status = bbp_import_preflight_blob(builder, &plan,
+                                               snapshot->memory_map_bytes);
+            if (status != BBP_IMPORT_OK) return status;
+        }
+        status = validate_memory_map_entries(snapshot, map_count);
         if (status != BBP_IMPORT_OK) return status;
     }
     if ((snapshot->present & BBP_IMPORT_HAS_KERNEL_ADDRESS) != 0
@@ -278,7 +326,12 @@ bbp_import_status bbp_import_uefi_hobs(struct bbp_builder *builder,
                 snapshot->command_line.bytes, builder->arena,
                 builder->capacity))
             return BBP_IMPORT_ERR_RANGE;
-        status = bbp_import_validate_string(snapshot->command_line);
+        if (snapshot->command_line.bytes != 0) {
+            status = bbp_import_preflight_blob(builder, &plan,
+                                               snapshot->command_line.bytes);
+            if (status != BBP_IMPORT_OK) return status;
+        }
+        status = bbp_import_validate_cmdline(snapshot->command_line);
         if (status != BBP_IMPORT_OK) return status;
     }
     if ((snapshot->present & BBP_IMPORT_HAS_FRAMEBUFFER) != 0) {

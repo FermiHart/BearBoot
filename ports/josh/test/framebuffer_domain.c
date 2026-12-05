@@ -8,7 +8,10 @@
 #include <kernel/boot/limine.h>
 #include "../adapter.h"
 
-#define POOL_PHYS 0x02000000ULL
+/* The synthetic direct map must be a positive, non-wrapping offset:
+ * hardened HHDM translation rejects phys+offset wraparound. Keep the fake
+ * physical base below the hosted pool's real virtual address. */
+#define POOL_PHYS 0x00100000ULL
 #define FB_PHYS   0xfd000000ULL
 
 static unsigned char pool[128u * 1024u] __attribute__((aligned(4096)));

@@ -74,6 +74,7 @@ C_SDK_FILES = {
     "Makefile": "sdk/c/Makefile",
     "include/bbp/bbp.h": "include/bbp/bbp.h",
     "include/bbp/bbp_crc64.h": "include/bbp/bbp_crc64.h",
+    "include/bbp/bbp_crc64_table.h": "include/bbp/bbp_crc64_table.h",
     "include/bbp/bbp_osif.h": "include/bbp/bbp_osif.h",
     "include/bbp/bbp_sdk.h": "sdk/c/include/bbp/bbp_sdk.h",
     "include/bbp/bbp_v2.h": "include/bbp/bbp_v2.h",

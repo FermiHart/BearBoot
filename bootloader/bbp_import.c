@@ -47,11 +47,31 @@ int bbp_import_phys_range_valid(bbp_phys_t base, uint64_t length)
         && length <= BBP_IMPORT_MAX_PHYS - base;
 }
 
+int bbp_import_hhdm_offset_valid(bbp_virt_t offset)
+{
+    uint64_t top;
+    if ((offset & 0xfffu) != 0)
+        return 0;
+    top = ((uint64_t)offset) >> 48;
+    /* Same 48-bit canonical rule as the consumer-side HHDM validator. */
+    if (top == 0)
+        return (offset & (1ULL << 47)) == 0;
+    if (top == 0xffffu)
+        return (offset & (1ULL << 47)) != 0;
+    return 0;
+}
+
 int bbp_import_ranges_overlap(const void *left, size_t left_bytes,
                               const void *right, size_t right_bytes)
 {
-    uintptr_t a = (uintptr_t)left;
-    uintptr_t b = (uintptr_t)right;
+    uintptr_t a;
+    uintptr_t b;
+    /* A half-open range with zero length is empty and therefore disjoint from
+     * every other range, even when its address lies inside one. */
+    if (left_bytes == 0 || right_bytes == 0)
+        return 0;
+    a = (uintptr_t)left;
+    b = (uintptr_t)right;
     if (left_bytes > BBP_IMPORT_UINTPTR_MAX - a
         || right_bytes > BBP_IMPORT_UINTPTR_MAX - b)
         return 1;
@@ -156,6 +176,41 @@ bbp_import_status bbp_import_array_tag_size(size_t fixed, uint64_t count,
     return BBP_IMPORT_OK;
 }
 
+bbp_import_status bbp_import_preflight_tag(
+    const struct bbp_builder *builder, const struct bbp_import_plan *plan,
+    size_t bytes)
+{
+    struct bbp_import_plan trial;
+    if (builder == NULL || plan == NULL)
+        return BBP_IMPORT_ERR_NULL;
+    trial = *plan;
+    return bbp_import_plan_tag(builder, &trial, bytes);
+}
+
+bbp_import_status bbp_import_preflight_blob(
+    const struct bbp_builder *builder, const struct bbp_import_plan *plan,
+    size_t bytes)
+{
+    struct bbp_import_plan trial;
+    if (builder == NULL || plan == NULL)
+        return BBP_IMPORT_ERR_NULL;
+    trial = *plan;
+    return bbp_import_plan_blob(builder, &trial, bytes);
+}
+
+bbp_import_status bbp_import_preflight_array_tag(
+    const struct bbp_builder *builder, const struct bbp_import_plan *plan,
+    size_t fixed, uint64_t count, size_t element, size_t *out)
+{
+    bbp_import_status status;
+    if (builder == NULL || plan == NULL || out == NULL)
+        return BBP_IMPORT_ERR_NULL;
+    status = bbp_import_array_tag_size(fixed, count, element, out);
+    if (status != BBP_IMPORT_OK)
+        return status;
+    return bbp_import_preflight_tag(builder, plan, *out);
+}
+
 static int utf8_cont(uint8_t byte)
 {
     return (byte & 0xc0u) == 0x80u;
@@ -209,6 +264,16 @@ bbp_import_status bbp_import_validate_string(struct bbp_import_string string)
             return BBP_IMPORT_ERR_STRING;
         offset += sequence;
     }
+    return BBP_IMPORT_OK;
+}
+
+bbp_import_status bbp_import_validate_cmdline(struct bbp_import_string string)
+{
+    bbp_import_status status = bbp_import_validate_string(string);
+    if (status != BBP_IMPORT_OK)
+        return status;
+    if (string.bytes <= 1u)
+        return BBP_IMPORT_ERR_STRING;
     return BBP_IMPORT_OK;
 }
 
@@ -296,7 +361,7 @@ const char *bbp_import_strstatus(bbp_import_status status)
     case BBP_IMPORT_ERR_RANGE:       return "invalid address or range";
     case BBP_IMPORT_ERR_FRAMING:     return "malformed source framing";
     case BBP_IMPORT_ERR_DUPLICATE:   return "duplicate singleton or identifier";
-    case BBP_IMPORT_ERR_STRING:      return "unterminated or invalid UTF-8 string";
+    case BBP_IMPORT_ERR_STRING:      return "empty, unterminated or invalid UTF-8 string";
     case BBP_IMPORT_ERR_UNSUPPORTED: return "unsupported source value";
     case BBP_IMPORT_ERR_NON_FINAL:   return "UEFI memory map is not final";
     default:                         return "unknown importer status";

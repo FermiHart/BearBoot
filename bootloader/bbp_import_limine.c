@@ -57,6 +57,56 @@ static bbp_import_status validate_acpi(const struct bbp_import_acpi *acpi)
     return BBP_IMPORT_OK;
 }
 
+static void apic_sift_down(uint32_t *ids, size_t root, size_t count)
+{
+    for (;;) {
+        size_t child = root * 2u + 1u;
+        uint32_t saved;
+        if (child >= count)
+            break;
+        if (child + 1u < count && ids[child] < ids[child + 1u])
+            child++;
+        if (ids[root] >= ids[child])
+            break;
+        saved = ids[root];
+        ids[root] = ids[child];
+        ids[child] = saved;
+        root = child;
+    }
+}
+
+static void apic_ids_sort(uint32_t *ids, size_t count)
+{
+    size_t i;
+    for (i = count / 2u; i-- > 0;)
+        apic_sift_down(ids, i, count);
+    for (i = count; i-- > 1u;) {
+        uint32_t saved = ids[0];
+        ids[0] = ids[i];
+        ids[i] = saved;
+        apic_sift_down(ids, 0, i);
+    }
+}
+
+static bbp_import_status validate_smp_topology(
+    const struct bbp_limine_snapshot *snapshot)
+{
+    uint32_t ids[BBP_IMPORT_MAX_SMP_CPUS];
+    size_t count = (size_t)snapshot->cpu_count;
+    int bsp_found = 0;
+    for (size_t i = 0; i < count; i++) {
+        ids[i] = snapshot->cpus[i].apic_id;
+        if (ids[i] == snapshot->bsp_apic_id)
+            bsp_found = 1;
+    }
+    apic_ids_sort(ids, count);
+    for (size_t i = 1; i < count; i++) {
+        if (ids[i - 1u] == ids[i])
+            return BBP_IMPORT_ERR_DUPLICATE;
+    }
+    return bsp_found ? BBP_IMPORT_OK : BBP_IMPORT_ERR_RANGE;
+}
+
 static void emit_hhdm(struct bbp_builder *builder, bbp_virt_t offset)
 {
     struct bbp_tag_hhdm *tag = (struct bbp_tag_hhdm *)bbp_alloc_tag(
@@ -190,6 +240,9 @@ bbp_import_status bbp_import_limine(struct bbp_builder *builder,
     status = bbp_import_plan_begin(builder, &plan);
     if (status != BBP_IMPORT_OK)
         return status;
+    if ((snapshot->present & BBP_IMPORT_HAS_HHDM) != 0
+        && !bbp_import_hhdm_offset_valid(snapshot->hhdm_offset))
+        return BBP_IMPORT_ERR_RANGE;
     if ((snapshot->present & BBP_IMPORT_HAS_MEMORY_MAP) != 0) {
         if (snapshot->memory_map == NULL || snapshot->memory_map_count == 0)
             return BBP_IMPORT_ERR_NULL;
@@ -202,6 +255,8 @@ bbp_import_status bbp_import_limine(struct bbp_builder *builder,
                     * sizeof(*snapshot->memory_map),
                 builder->arena, builder->capacity))
             return BBP_IMPORT_ERR_RANGE;
+        status = bbp_import_preflight_tag(builder, &plan, memory_map_size);
+        if (status != BBP_IMPORT_OK) return status;
         for (uint64_t i = 0; i < snapshot->memory_map_count; i++) {
             if (!bbp_import_phys_range_valid(snapshot->memory_map[i].base,
                                              snapshot->memory_map[i].length))
@@ -213,7 +268,8 @@ bbp_import_status bbp_import_limine(struct bbp_builder *builder,
             || snapshot->kernel_virtual_base == 0))
         return BBP_IMPORT_ERR_RANGE;
     if ((snapshot->present & BBP_IMPORT_HAS_SMP) != 0) {
-        int bsp_found = 0;
+        if (snapshot->cpu_count > BBP_IMPORT_MAX_SMP_CPUS)
+            return BBP_IMPORT_ERR_COUNT;
         if (snapshot->cpus == NULL || snapshot->cpu_count == 0)
             return BBP_IMPORT_ERR_NULL;
         if (snapshot->x2apic > 1)
@@ -225,23 +281,22 @@ bbp_import_status bbp_import_limine(struct bbp_builder *builder,
                 (size_t)snapshot->cpu_count * sizeof(*snapshot->cpus),
                 builder->arena, builder->capacity))
             return BBP_IMPORT_ERR_RANGE;
-        for (uint64_t i = 0; i < snapshot->cpu_count; i++) {
-            if (snapshot->cpus[i].apic_id == snapshot->bsp_apic_id)
-                bsp_found = 1;
-            for (uint64_t j = 0; j < i; j++) {
-                if (snapshot->cpus[i].apic_id == snapshot->cpus[j].apic_id)
-                    return BBP_IMPORT_ERR_DUPLICATE;
-            }
-        }
-        if (!bsp_found)
-            return BBP_IMPORT_ERR_RANGE;
+        status = bbp_import_preflight_tag(builder, &plan, smp_size);
+        if (status != BBP_IMPORT_OK) return status;
+        status = validate_smp_topology(snapshot);
+        if (status != BBP_IMPORT_OK) return status;
     }
     if ((snapshot->present & BBP_IMPORT_HAS_CMDLINE) != 0) {
         if (bbp_import_ranges_overlap(snapshot->command_line.data,
                 snapshot->command_line.bytes, builder->arena,
                 builder->capacity))
             return BBP_IMPORT_ERR_RANGE;
-        status = bbp_import_validate_string(snapshot->command_line);
+        if (snapshot->command_line.bytes != 0) {
+            status = bbp_import_preflight_blob(builder, &plan,
+                                               snapshot->command_line.bytes);
+            if (status != BBP_IMPORT_OK) return status;
+        }
+        status = bbp_import_validate_cmdline(snapshot->command_line);
         if (status != BBP_IMPORT_OK) return status;
     }
     if ((snapshot->present & BBP_IMPORT_HAS_FRAMEBUFFER) != 0) {
