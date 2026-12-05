@@ -6,6 +6,7 @@ BUILD="$ROOT/build/uefi-tcg2"
 ESP="$BUILD/esp"
 STATE="$BUILD/swtpm-state"
 CONTROL="$BUILD/swtpm-control.sock"
+DATA="$BUILD/swtpm-data.sock"
 PIDFILE="$BUILD/swtpm.pid"
 SERIAL="$BUILD/serial.log"
 OVMF_CODE=${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}
@@ -71,14 +72,15 @@ timeout --foreground -k 2 30 "$UEFI_LD" /subsystem:efi_application \
 timeout --foreground -k 2 10 swtpm socket --tpm2 \
     --tpmstate "dir=$STATE" \
     --ctrl "type=unixio,path=$CONTROL" \
+    --server "type=unixio,path=$DATA" \
     --pid "file=$PIDFILE" \
     --log "file=$BUILD/swtpm.log,level=5" --daemon
 for _ in {1..50}; do
-    [[ -S "$CONTROL" && -s "$PIDFILE" ]] && break
+    [[ -S "$CONTROL" && -S "$DATA" && -s "$PIDFILE" ]] && break
     sleep 0.1
 done
-[[ -S "$CONTROL" && -s "$PIDFILE" ]] || {
-    echo "BLOCKED: swtpm control socket did not become ready" >&2
+[[ -S "$CONTROL" && -S "$DATA" && -s "$PIDFILE" ]] || {
+    echo "BLOCKED: swtpm control/data sockets did not become ready" >&2
     exit 1
 }
 
@@ -90,7 +92,7 @@ timeout --foreground -k 5 60 qemu-system-x86_64 \
     -drive "format=raw,file=fat:rw:$ESP" \
     -boot order=c,menu=off -display none -monitor none \
     -serial "file:$SERIAL" -nic none -no-reboot \
-    -chardev "socket,id=chrtpm,path=$CONTROL" \
+    -chardev "socket,id=chrtpm,path=$DATA" \
     -tpmdev emulator,id=tpm0,chardev=chrtpm \
     -device tpm-tis,tpmdev=tpm0 \
     -device isa-debug-exit,iobase=0xf4,iosize=0x04
@@ -122,7 +124,7 @@ if grep -Fq 'BBP-UEFI-TCG2: FAIL:' "$SERIAL"; then
 fi
 
 timeout --foreground -k 2 15 python3 "$ROOT/tests/uefi_tcg2_verify.py" \
-    --control "$CONTROL" --serial "$SERIAL" \
+    --data "$DATA" --serial "$SERIAL" \
     --output "$BUILD/pcr-evidence.json" | tee "$BUILD/host-verification.log"
 printf 'Evidence: %s\n' "$SERIAL"
 printf 'Evidence: %s\n' "$BUILD/pcr-evidence.json"
