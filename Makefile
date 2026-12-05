@@ -68,7 +68,7 @@ V2_HEADERS := include/bbp/bbp_v2.h include/bbp/bbp_v2_profile.h bridge/bbp_bridg
 	auth-envelope-test auth2-test \
 	rollback-test evidence-check port-inventory-test ports-hosted-check
 
-.PHONY: release-policy-test pqc-check crc64-table-check
+.PHONY: release-policy-test pqc-check pqc-tool-test pqc-portability pqc-bench audit-packet crc64-table-check
 
 all: test freestanding
 
@@ -148,10 +148,11 @@ $(BUILD)/kernel.elf: $(BUILD)/kernel_header.o $(BUILD)/bbp_kernel.o examples/lin
 #  - either way, a `timeout` wrapper is the outer belt (exit 124 on overrun).
 FUZZ_SECONDS ?= 30
 FUZZ_TIMEOUT ?= 90
+FUZZ_SEED ?= 1
 fuzz: $(BUILD)/bbp_fuzz
 	@echo "running fuzz smoke..."
 	@if [ -f $(BUILD)/.bbp_fuzz_libfuzzer ]; then \
-	    run="$(BUILD)/bbp_fuzz -max_total_time=$(FUZZ_SECONDS) -print_final_stats=1"; \
+	    run="$(BUILD)/bbp_fuzz -max_total_time=$(FUZZ_SECONDS) -seed=$(FUZZ_SEED) -print_final_stats=1"; \
 	else \
 	    run="$(BUILD)/bbp_fuzz"; \
 	fi; \
@@ -511,7 +512,7 @@ $(BUILD)/libbbp_v2_vectors.so: v2/bbp_v2.c v2/bbp_v2_profile.c $(V2_HEADERS) $(C
 
 v2-fuzz: $(BUILD)/v2_fuzz
 	@if [ -f $(BUILD)/.v2_fuzz_libfuzzer ]; then \
-	    run="$(BUILD)/v2_fuzz -max_total_time=$(FUZZ_SECONDS) -print_final_stats=1"; \
+	    run="$(BUILD)/v2_fuzz -max_total_time=$(FUZZ_SECONDS) -seed=$(FUZZ_SEED) -print_final_stats=1"; \
 	else \
 	    run="$(BUILD)/v2_fuzz"; \
 	fi; \
@@ -623,11 +624,44 @@ check: abi test v2-test v2-profile-test v2-vectors-test auth-envelope-test \
 	uefi-loader-contract-test security-collector-test tpm2-response-test \
 	auth2-test rollback-test evidence-check \
 	port-inventory-test fuzz importers-test bbpctl-test sdk-check \
-	release-metadata-test release-policy-test pqc-check crc64-table-check verify-site
+	release-metadata-test release-policy-test pqc-check pqc-portability crc64-table-check verify-site ports-hosted-check
 	@echo "ALL HOST CHECKS PASSED"
 
-pqc-check:
+pqc-check: pqc-tool-test
 	$(MAKE) -C crypto/pqc check
+
+pqc-tool-test:
+	$(PYTHON) -m unittest tests.test_pqc_envelope_tool
+
+pqc-portability:
+	sh tools/pqc_portability.sh
+
+pqc-bench:
+	@mkdir -p $(BUILD)
+	$(HOSTCC) $(HOSTFLAGS) -I. -Iinclude -Icrypto/pqc/include \
+		-Icrypto/pqc/tests tools/pqc_bench.c bootloader/bbp_build.c \
+		kernel/bbp_kernel.c crypto/pqc/src/mldsa.c crypto/pqc/src/sha3.c \
+		crypto/pqc/src/pqc_meta.c -o $(BUILD)/pqc_bench
+	$(BUILD)/pqc_bench
+
+audit-packet:
+	@mkdir -p $(BUILD)/audit/objects
+	@$(MAKE) -j1 check > $(BUILD)/audit/test.log 2>&1 || \
+		{ tail -n 80 $(BUILD)/audit/test.log; exit 1; }
+	@for src in sha3 sha512 mldsa ed25519 envelope pqc_meta \
+		mldsa_sign ed25519_sign envelope_sign; do \
+		$(HOSTCC) $(HOSTFLAGS) -Icrypto/pqc/include \
+			-c crypto/pqc/src/$$src.c \
+			-o $(BUILD)/audit/objects/$$src.o || exit 1; \
+	done
+	$(HOSTCC) $(HOSTFLAGS) -Icrypto/pqc/include -Iadapters/pqc_bbp \
+		-c adapters/pqc_bbp/bbp_pqc_adapter.c \
+		-o $(BUILD)/audit/objects/bbp_pqc_adapter.o
+	$(PYTHON) tools/pqc_audit_packet.py \
+		--output $(BUILD)/audit/pqc-audit-packet.tar.gz \
+		--object-dir $(BUILD)/audit/objects \
+		--evidence $(BUILD)/audit/test.log
+	@echo "AUDIT PACKET: $(BUILD)/audit/pqc-audit-packet.tar.gz"
 
 crc64-table-check:
 	@mkdir -p $(BUILD)

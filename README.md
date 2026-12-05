@@ -53,6 +53,26 @@ You keep your bootloader. You gain an integrity-checked, portable handoff.
 
 ---
 
+## Sovereign post-quantum authentication
+
+`crypto/pqc/` implements FIPS 202, FIPS 204 and RFC 8032 in authorial,
+freestanding C: SHA-3/SHAKE, SHA-512, ML-DSA-44/65/87 and Ed25519, with no
+OpenSSL, liboqs, BearSSL or other third-party cryptography in the production
+path. A versioned authenticated envelope (RFC 0005) binds algorithm IDs,
+variable key/signature extents, context, rollback and an exact payload.
+
+Pure ML-DSA and conjunctive Ed25519 + ML-DSA suites are supported. A hybrid
+suite verifies every proof; removing either proof or downgrading to a pure
+suite fails. The BBP evidence adapter binds an authenticated payload to the
+exact canonical stream produced by a consumer-validated handoff. Host key
+generation/signing are separate from the verify-only boot surface.
+
+This is an experimental authentication foundation, not a production boot
+path, key ceremony, independent audit or physical-hardware claim. Run
+`make pqc-check` and see `crypto/pqc/README.md` for the current gates.
+
+---
+
 ## Proven today: four OS integrations
 
 BBP is not a paper ABI. The frozen wire ABI is wired into four different kernels

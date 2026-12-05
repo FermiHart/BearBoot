@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PQC = ROOT / "experimental" / "pqc"
+PQC = ROOT / "crypto" / "pqc"
 TOOL_SOURCE = PQC / "tools" / "pqc_envelope_tool.c"
 KEY_HEADER = struct.Struct("<8sHHHHHHIII32s")
 assert KEY_HEADER.size == 64

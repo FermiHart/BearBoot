@@ -124,12 +124,16 @@ CARGO_PACKAGE_FILES = {
     "src/auth.rs",
     "src/crc.rs",
     "src/lib.rs",
+    "src/pqc.rs",
     "src/refs.rs",
     "src/v2.rs",
     "src/wire.rs",
     "tests/conformance.rs",
+    "tests/pqc_conformance.rs",
     "tests/v2_conformance.rs",
     "tests/vectors/bbp-v2-profile0-auth-v1.json",
+    "tests/vectors/pqc-ml-envelope.hex",
+    "tests/vectors/pqc-hybrid-envelope.hex",
 }
 
 
@@ -196,22 +200,25 @@ class SdkPackageTests(unittest.TestCase):
                 archive.extractall(extracted, filter="data")
             sdk_root = extracted / f"bearboot-c-sdk-{VERSION}"
             result = subprocess.run(
-                ["make", "-s", "onboarding"], cwd=sdk_root,
+                ["make", "--no-print-directory", "-s", "onboarding"], cwd=sdk_root,
                 check=True, capture_output=True, text=True,
             )
             self.assertIn("BBP SDK onboarding: PASS", result.stdout)
             self.assertIn("BBP PQC verify/envelope smoke: PASS", result.stdout)
 
             report_one = subprocess.run(
-                ["make", "-s", "conformance"], cwd=sdk_root,
+                ["make", "--no-print-directory", "-s", "conformance"], cwd=sdk_root,
                 check=True, capture_output=True, text=True,
             ).stdout
             report_two = subprocess.run(
-                ["make", "-s", "conformance"], cwd=sdk_root,
+                ["make", "--no-print-directory", "-s", "conformance"], cwd=sdk_root,
                 check=True, capture_output=True, text=True,
             ).stdout
             self.assertEqual(report_one, report_two)
-            report = json.loads(report_one)
+            try:
+                report = json.loads(report_one)
+            except json.JSONDecodeError as error:
+                self.fail(f"invalid conformance JSON: {error}: {report_one!r}")
             self.assertTrue(report["conformant"])
             self.assertEqual(report["profile"], "bbp-c-sdk-host-roundtrip-v1")
             self.assertEqual([check["status"] for check in report["checks"]],
@@ -224,7 +231,7 @@ class SdkPackageTests(unittest.TestCase):
             self.assertEqual(len(schema["allOf"]), 2)
 
             v2_example = subprocess.run(
-                ["make", "-s", "v2-profile-roundtrip"], cwd=sdk_root,
+                ["make", "--no-print-directory", "-s", "v2-profile-roundtrip"], cwd=sdk_root,
                 check=True, capture_output=True, text=True,
             )
             self.assertIn("BBP v2 Profile 0 roundtrip: PASS", v2_example.stdout)
@@ -282,7 +289,7 @@ class SdkPackageTests(unittest.TestCase):
                 archive.extractall(c_extracted, filter="data")
             sdk_root = c_extracted / f"bearboot-c-sdk-{VERSION}"
             smoke = subprocess.run(
-                ["make", "-s", "pqc-verify-smoke"], cwd=sdk_root,
+                ["make", "--no-print-directory", "-s", "pqc-verify-smoke"], cwd=sdk_root,
                 check=True, capture_output=True, text=True,
             )
             self.assertIn("BBP PQC verify/envelope smoke: PASS", smoke.stdout)

@@ -1,6 +1,6 @@
 # ADR 0022: Sovereign post-quantum cryptography for BearBoot
 
-- Status: Proposed
+- Status: **Accepted**
 - Date: 2026-12-04
 - Scope: experimental PQC library and future authenticated transport profiles
 
@@ -21,8 +21,8 @@ library in the production path.
 
 ## Decision
 
-Create an independent experimental library under `crypto/pqc/` with the
-following properties:
+Create an independent library under `crypto/pqc/` (experimental in maturity,
+not in location) with the following properties:
 
 1. **Public standards, own implementation.** Implement FIPS 204 (ML-DSA) first,
    from the public specification, with source lineage recorded in-tree. Do not
@@ -89,3 +89,23 @@ must select the algorithm; the library never negotiates it implicitly.
 10. Multi-ISA portability and performance.
 11. Release candidate and migration documentation.
 12. Independent audit packet and release preparation.
+## Implementation status (2026-12-05)
+
+Waves 1 through 8 have implementation and host-side evidence in `main`:
+
+- FIPS 202, FIPS 180-4 and FIPS 204 primitives are implemented in
+  `crypto/pqc/`; ML-DSA verify/keygen/sign pass the published ACVP cases.
+- RFC 8032 Ed25519 is implemented for the conjunctive hybrid envelope. The
+  field arithmetic uses a 64-bit-limb representation with no `__int128`, so it
+  also compiles with the Bear/blibc toolchain.
+- RFC 0005 defines the versioned envelope, suite pinning, exact extents and
+  key identity. The BBP adapter in `adapters/pqc_bbp/` binds a payload to the
+  canonical handoff evidence stream without modifying frozen BBP v1.1.
+- `ports/pqc_native/`, the C/host SDK surfaces and SecureBox's
+  `libs/crypto/pqc` consumer proof exercise the same sources.
+- The core parser/builder/importer hardening is merged into `main`; the
+  auxiliary hardening and PQC worktrees have been removed.
+
+Remaining work is release/audit packaging, multi-ISA execution evidence,
+Rust PQC framing, and any independent external audit or physical-hardware
+qualification. None of those are implied by the host tests.

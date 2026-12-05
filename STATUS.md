@@ -41,9 +41,24 @@ Legend:
 | RV64 A0 + Device Tree proof | 🟢 LIVE | `make qemu-riscv64` boots through OpenSBI on QEMU `virt`, constructs memory-map/kernel-address tags, carries a CRC-sealed copy of QEMU's A1 DTB, re-enters the consumer with INFO in A0, and rejects payload/tag tamper; not an OS port |
 | BBP v2 contiguous capsule Draft | 🟢 HOST-TESTED / MULTI-ISA COMPILED | offline-only parser, deterministic builder, canonical digest, v1.1 bridge, independent vectors, fuzzing, native Profile 0, and C/Rust/host package surfaces; layout, auth, and profile remain experimental, not frozen, deployed, or negotiated from v1.1 |
 
+## Sovereign PQC (experimental)
+
+| Capability | State | Proof / note |
+|------------|:-----:|--------------|
+| SHA-3/SHAKE, SHA-512 and ML-DSA-44/65/87 | 🟢 HOST-TESTED | FIPS 202/180-4/204 implementations; ML-DSA verify/keygen/sign exercised by NIST ACVP vectors under `make pqc-check` |
+| Ed25519 | 🟢 HOST-TESTED | RFC 8032 vectors, canonical encoding and subgroup checks; no third-party crypto in the production path |
+| RFC 0005 authenticated envelope | 🟢 HOST-TESTED | ML-DSA and conjunctive Ed25519 + ML-DSA suites, exact extents, key IDs, suite pinning and exhaustive single-byte mutation tests |
+| BBP evidence adapter | 🟢 HOST-TESTED | `ports/pqc_native` binds a PQC payload to `bbp_evidence()` and rejects handoff/envelope tampering |
+| Host key/signing CLI | 🟢 HOST-TESTED | `tests.test_pqc_envelope_tool`; key files are test-generated, private keys are never checked in |
+| SecureBox Bear/blibc consumer | 🟢 HOST-TESTED / BEAR COMPILED | SecureBox `libs/crypto/pqc` and `make pqc-check` build the production sources with the Bear compiler against blibc headers and run host-linked conformance/BBAP consumer tests |
+
+These are authentication and integration proofs. They are not a production
+boot path, key ceremony, independent audit, side-channel qualification or
+physical-hardware result.
+
 ## OS integrations (the OSIF seam)
 
-The hosted gates use the port and core sources in the current checkout. Archived
+
 machine and OS logs are historical records at the revisions named by their
 conformance reports; they do not show that the current core revision was booted
 inside those external OS trees.

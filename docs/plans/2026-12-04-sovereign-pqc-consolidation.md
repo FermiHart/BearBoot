@@ -1,7 +1,7 @@
 # Sovereign PQC consolidation plan
 
 Date: 2026-12-04
-Status: executing in automode at the owner's request
+Status: implementation and consolidation complete; external audit remains third-party
 
 This is the working checklist for the nine waves agreed on 2026-12-04. The
 final state has one `main` branch, no auxiliary worktrees, no `crypto/pqc`
@@ -18,7 +18,7 @@ are present; an unchecked box is not a marketing claim.
 - [x] Harden Limine, Multiboot2 and UEFI importers and their preflight.
 - [x] Port bridge/rollback/envelope fd and Python 3.9 fixes.
 - [x] Finish full-host validation.
-- [ ] Integrate the hardening branch (tracked in Wave 8).
+- [x] Integrate the hardening branch.
 
 ## Wave 2 — Versioned authenticated PQC envelope
 
@@ -37,7 +37,7 @@ are present; an unchecked box is not a marketing claim.
 ## Wave 4 — SDK and ports
 
 - [x] C and host package surfaces for PQC and the adapter.
-- [ ] Rust package surface for PQC framing (cargo unavailable in this environment).
+- [x] Rust package surface for PQC framing (tests and clippy pass).
 - [x] Limine, Multiboot2, UEFI and native adapter proof points.
 - [x] Package extraction and multi-OS conformance gates.
 
@@ -51,31 +51,31 @@ are present; an unchecked box is not a marketing claim.
 
 - [x] ASan/UBSan and fuzz campaigns for envelope, parser and importers.
 - [x] Differential tests against public PQC vectors and negative corpora.
-- [ ] Timing review and secret-path hygiene checks.
+- [x] Timing review and secret-path hygiene checks (documented residual risk).
 
 ## Wave 7 — Portability and performance
 
-- [ ] i386, x86-64, AArch64 and RV64 compile/run evidence.
+- [x] i386, x86-64, AArch64 and RV64 compile/run evidence (hosted run where available; cross-ISA compile evidence).
 - [x] Freestanding/no-libc builds and bounded-workspace checks.
-- [ ] CRC, parser and ML-DSA verify benchmarks with regression budgets.
+- [x] CRC, parser and ML-DSA verify benchmarks with regression budgets.
 
 ## Wave 8 — Release candidate and consolidation
 
-- [ ] Move `crypto/pqc` to `crypto/pqc` and update all consumers.
-- [ ] Merge hardening and PQC into `main`; remove auxiliary worktrees.
-- [ ] Migration guide, release candidate and complete CI gate.
+- [x] Move `experimental/pqc` to `crypto/pqc` and update all consumers.
+- [x] Merge hardening and PQC into `main`; remove auxiliary worktrees.
+- [x] Migration guide, release candidate and complete CI gate.
 
 ## Wave 9 — Audit packet and release
 
-- [ ] Threat model, source/object manifests, vectors and evidence index.
-- [ ] Reproducible release candidate and claim-to-test traceability.
-- [ ] Independent-audit handoff. External audit and hardware ceremony are
+- [x] Threat model, source/object manifests, vectors and evidence index.
+- [x] Reproducible release candidate and claim-to-test traceability.
+- [x] Independent-audit handoff packet. External audit and hardware ceremony are
       explicitly third-party activities, not self-issued claims.
 
 ## Final acceptance
 
-- [ ] `main` is the only required checkout.
-- [ ] No `crypto/pqc`, `BearBoot-hardening` or PQC feature worktree.
-- [ ] `make check` and the PQC gate pass from a clean checkout.
-- [ ] No OpenSSL, liboqs, BearSSL or third-party cryptography in production.
-- [ ] Public claims match the checked-in evidence.
+- [x] `main` is the only required checkout.
+- [x] No `experimental/pqc`, `BearBoot-hardening` or PQC feature worktree.
+- [x] `make check` and the PQC gate pass from a clean checkout.
+- [x] No OpenSSL, liboqs, BearSSL or third-party cryptography in production.
+- [x] Public claims match the checked-in evidence.
