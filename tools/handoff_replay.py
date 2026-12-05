@@ -138,17 +138,26 @@ def normalize_capture(raw: bytes) -> Tuple[bytes, bytes, bytes, Dict[str, object
     return normalized, bytes(replay), evidence, metadata
 
 
-def compile_replay(source_root: Path, output: Path, cc: str = "cc") -> None:
+def compile_replay(
+    source_root: Path,
+    output: Path,
+    cc: str = "cc",
+    source_name: str = "handoff_replay.c",
+) -> None:
     root = Path(source_root)
     command = [
         cc, "-O2", "-g", "-Wall", "-Wextra", "-Werror", "-std=c11",
         f"-I{root / 'include'}", f"-I{root / 'kernel'}", f"-I{root / 'bootloader'}",
-        str(Path(__file__).resolve().parents[1] / "tests" / "handoff_replay.c"),
+        str(Path(__file__).resolve().parents[1] / "tests" / source_name),
         str(root / "kernel" / "bbp_kernel.c"),
         str(root / "bootloader" / "bbp_build.c"),
         "-o", str(output),
     ]
     subprocess.run(command, check=True)
+
+
+def compile_builder_replay(source_root: Path, output: Path, cc: str = "cc") -> None:
+    compile_replay(source_root, output, cc, "handoff_builder_replay.c")
 
 
 def extract_baseline(revision: str, destination: Path) -> Path:
@@ -188,6 +197,48 @@ def run_replay(
         "stderr": completed.stderr,
         "evidence": evidence_path.read_bytes() if evidence_path.exists() else None,
     }
+
+
+def run_builder_replay(
+    binary: Path,
+    directory: Path,
+    name: str,
+    timeout: float = 10.0,
+) -> Dict[str, object]:
+    info_path = directory / f"{name}.info"
+    arena_path = directory / f"{name}.arena"
+    completed = subprocess.run(
+        [str(binary), str(info_path), str(arena_path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=timeout,
+        check=False,
+    )
+    return {
+        "returncode": completed.returncode,
+        "stdout": completed.stdout,
+        "stderr": completed.stderr,
+        "info": info_path.read_bytes() if info_path.exists() else None,
+        "arena": arena_path.read_bytes() if arena_path.exists() else None,
+    }
+
+
+def compare_builder(
+    old_binary: Path,
+    new_binary: Path,
+    directory: Path,
+    name: str = "builder",
+) -> Dict[str, object]:
+    old = run_builder_replay(old_binary, directory, f"{name}.old")
+    new = run_builder_replay(new_binary, directory, f"{name}.new")
+    match = (
+        old["returncode"] == new["returncode"]
+        and old["stdout"] == new["stdout"]
+        and old["stderr"] == new["stderr"]
+        and old["info"] == new["info"]
+        and old["arena"] == new["arena"]
+    )
+    return {"name": name, "match": match, "old": old, "new": new}
 
 
 def compare_capture(

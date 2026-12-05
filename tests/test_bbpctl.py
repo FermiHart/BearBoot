@@ -284,6 +284,49 @@ class BbpctlTests(unittest.TestCase):
         )
         self.assertEqual(source.read_bytes(), raw)
 
+    def test_capture_pack_roundtrips_manifest_and_raw_payloads(self):
+        raw = build_sensitive_capture()
+        capture = bbpctl.parse_capture(raw)
+        manifest_dir = self.directory / "capture-src"
+        manifest_dir.mkdir()
+        (manifest_dir / "info.bin").write_bytes(capture.info)
+        tags = []
+        for entry in capture.entries:
+            name = f"tag-{entry.index}.bin"
+            (manifest_dir / name).write_bytes(entry.payload)
+            tags.append({
+                "source_phys": f"0x{entry.source_phys:x}",
+                "payload": name,
+            })
+        manifest = {
+            "info": "info.bin",
+            "info_phys": f"0x{capture.header['info_phys']:x}",
+            "tags": tags,
+        }
+        manifest_path = manifest_dir / "manifest.json"
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+        packed = bbpctl.pack_capture_manifest(str(manifest_path))
+        self.assertEqual(packed, raw)
+        output = self.directory / "packed.bbpc"
+        result = self.run_cli("capture", "pack", manifest_path, output)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual(output.read_bytes(), raw)
+        self.assertEqual(self.run_cli("capture", "pack", manifest_path, output).returncode, 2)
+        self.assertEqual(
+            self.run_cli("capture", "pack", manifest_path, output, "--force").returncode,
+            0,
+        )
+
+        escape = manifest_dir / "escape.json"
+        escape.write_text(json.dumps({
+            "info": "../outside.bin", "info_phys": "0x100000", "tags": [],
+        }), encoding="utf-8")
+        self.assertEqual(
+            self.run_cli("capture", "pack", escape, self.directory / "escape.bbpc").returncode,
+            2,
+        )
+
     def test_overwrite_same_path_and_usage_protections(self):
         original = self.capture.read_bytes()
         result = self.run_cli("fixture", "create", self.capture)

@@ -39,6 +39,10 @@ class HandoffReplayTests(unittest.TestCase):
         cc = os.environ.get("CC", "cc")
         handoff_replay.compile_replay(cls.old_source, cls.old_binary, cc)
         handoff_replay.compile_replay(ROOT, cls.new_binary, cc)
+        cls.old_builder = base / "builder-old"
+        cls.new_builder = base / "builder-new"
+        handoff_replay.compile_builder_replay(cls.old_source, cls.old_builder, cc)
+        handoff_replay.compile_builder_replay(ROOT, cls.new_builder, cc)
 
     @classmethod
     def tearDownClass(cls):
@@ -67,6 +71,17 @@ class HandoffReplayTests(unittest.TestCase):
         raw = bbpctl.anonymize_capture(bbpctl.build_fixture())
         report = self.compare(raw, "anonymized")
         self.assertEqual(report["metadata"]["tag_count"], 2)
+
+    def test_builder_output_is_byte_identical_across_versions(self):
+        report = handoff_replay.compare_builder(
+            self.old_builder, self.new_builder, Path(self.temporary.name), "builder"
+        )
+        self.assertTrue(report["match"], report["old"]["stderr"])
+        self.assertIn(b"FINALIZE 4194304\n", report["new"]["stdout"])
+        self.assertIn(b"TAG_COUNT 4\n", report["new"]["stdout"])
+        self.assertIn(b"OVERFLOW 0\n", report["new"]["stdout"])
+        self.assertEqual(len(report["new"]["info"]), 144)
+        self.assertEqual(len(report["new"]["arena"]), 8192)
 
     def test_normalization_preserves_chain_and_uses_identity_hhdm(self):
         normalized, replay, evidence, metadata = handoff_replay.normalize_capture(

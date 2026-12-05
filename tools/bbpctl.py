@@ -9,6 +9,7 @@ import struct
 import sys
 import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 
@@ -558,6 +559,66 @@ def build_capture(
     return bytes(raw)
 
 
+def _manifest_int(value: object, field: str) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{field} must be an integer")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value, 0)
+        except ValueError as exc:
+            raise ValueError(f"{field} must be an integer") from exc
+    raise ValueError(f"{field} must be an integer")
+
+
+def pack_capture_manifest(manifest_path: str) -> bytes:
+    """Build BBPC from a JSON manifest of raw INFO/tag files.
+
+    Paths are resolved relative to the manifest. The manifest format is
+    intentionally small so a platform collector can emit it without linking
+    any BearBoot code:
+      {"info": "info.bin", "info_phys": "0x100000",
+       "tags": [{"source_phys": "0x200000", "payload": "tag0.bin"}]}
+    """
+    path = Path(manifest_path)
+    if path.stat().st_size > 1024 * 1024:
+        raise ValueError("capture manifest exceeds 1 MiB")
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict):
+        raise ValueError("capture manifest must be a JSON object")
+    base = path.resolve().parent
+    info_name = manifest.get("info")
+    if not isinstance(info_name, str):
+        raise ValueError("manifest info must be a file name")
+    info_path = (base / info_name).resolve()
+    if info_path.parent != base and base not in info_path.parents:
+        raise ValueError("manifest info path escapes the manifest directory")
+    info = info_path.read_bytes()
+    info_phys = _manifest_int(manifest.get("info_phys"), "info_phys")
+    entries = manifest.get("tags")
+    if not isinstance(entries, list):
+        raise ValueError("manifest tags must be a list")
+
+    tags = []
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            raise ValueError(f"tag {index} must be an object")
+        payload_name = entry.get("payload")
+        if not isinstance(payload_name, str):
+            raise ValueError(f"tag {index} payload must be a file name")
+        payload_path = (base / payload_name).resolve()
+        if payload_path.parent != base and base not in payload_path.parents:
+            raise ValueError(f"tag {index} payload path escapes the manifest directory")
+        if payload_path.stat().st_size > MAX_TAG_SIZE:
+            raise ValueError(f"tag {index} payload exceeds {MAX_TAG_SIZE} bytes")
+        tags.append((
+            _manifest_int(entry.get("source_phys"), f"tag {index} source_phys"),
+            payload_path.read_bytes(),
+        ))
+    return build_capture(info, info_phys, tags)
+
+
 def build_fixture() -> bytes:
     hhdm = bytearray(40)
     struct.pack_into("<QIHHQQQ", hhdm, 0, BBP_TAG_HHDM, 40, 1, 0, 0x301000, 0, 0)
@@ -803,6 +864,15 @@ def command_anonymize(args: argparse.Namespace) -> int:
     return 0
 
 
+def command_capture_pack(args: argparse.Namespace) -> int:
+    if _same_path(args.manifest, args.output):
+        raise CommandError("manifest and output paths must differ")
+    capture = pack_capture_manifest(args.manifest)
+    atomic_write(args.output, capture, args.force)
+    print(f"created BBPC capture from manifest: {args.output}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="bbpctl", description="Host-only BBP capture container (BBPC v1) tool"
@@ -835,6 +905,18 @@ def build_parser() -> argparse.ArgumentParser:
     anonymize_parser.add_argument("output")
     anonymize_parser.add_argument("--force", action="store_true")
     anonymize_parser.set_defaults(handler=command_anonymize)
+
+    capture_parser = commands.add_parser(
+        "capture", help="pack raw INFO/tag files into BBPC"
+    )
+    capture_commands = capture_parser.add_subparsers(
+        dest="capture_command", required=True
+    )
+    pack_parser = capture_commands.add_parser("pack")
+    pack_parser.add_argument("manifest")
+    pack_parser.add_argument("output")
+    pack_parser.add_argument("--force", action="store_true")
+    pack_parser.set_defaults(handler=command_capture_pack)
 
     fixture_parser = commands.add_parser("fixture", help="create deterministic test captures")
     fixture_commands = fixture_parser.add_subparsers(dest="fixture_command", required=True)
