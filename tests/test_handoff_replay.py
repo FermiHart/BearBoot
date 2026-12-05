@@ -2,6 +2,7 @@
 """Old/new BBP parser replay tests over normalized BBPC captures."""
 
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -82,6 +83,27 @@ class HandoffReplayTests(unittest.TestCase):
         self.assertIn(b"OVERFLOW 0\n", report["new"]["stdout"])
         self.assertEqual(len(report["new"]["info"]), 144)
         self.assertEqual(len(report["new"]["arena"]), 8192)
+
+    def test_declared_corpus_cases_replay(self):
+        manifest_path = ROOT / "tests" / "vectors" / "handoffs" / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(manifest.get("schema"), "bearboot-handoff-corpus-v1")
+        for case in manifest.get("cases", []):
+            vector_path = manifest_path.parent / case["vector"]
+            vector = json.loads(vector_path.read_text(encoding="utf-8"))
+            if vector.get("comparison", {}).get("mode", "identical") != "identical":
+                continue
+            capture_path = vector_path.parent / vector["capture"]
+            raw = capture_path.read_bytes()
+            self.assertEqual(
+                hashlib.sha256(raw).hexdigest(), vector["capture_sha256"]
+            )
+            report = handoff_replay.compare_capture(
+                raw, self.old_binary, self.new_binary,
+                Path(self.temporary.name), vector["id"],
+            )
+            self.assertTrue(report["match"], vector["id"])
+            self.assertTrue(report["new_matches_python"], vector["id"])
 
     def test_normalization_preserves_chain_and_uses_identity_hhdm(self):
         normalized, replay, evidence, metadata = handoff_replay.normalize_capture(
