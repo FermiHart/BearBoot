@@ -50,11 +50,16 @@ HEADERS := $(ROOT)/include/bbp/bbp.h \
            $(PQC_DIR)/include/pqc/mldsa_sign.h \
            $(PQC_DIR)/include/pqc/ed25519.h
 
-.PHONY: all check test test-hosted clean
+.PHONY: all check scaffold-check test test-hosted clean
 
 all: $(TARGET)
 
 check: test
+
+# The repository-wide ports gate builds every port against the frozen core.
+# This proof is hosted-only, so its scaffold check builds the real harness
+# without executing it; test-hosted runs it.
+scaffold-check: $(TARGET)
 
 test-hosted: test
 
