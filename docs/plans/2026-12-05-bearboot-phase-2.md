@@ -66,7 +66,7 @@ close the BEmu/KVM gate.
 | 4 | pending | UEFI verify-only integration and tamper tests. |
 | 5 | pending | TPM/power-failure matrix. |
 | 6 | pending | Fault-injection and secret-path evidence. |
-| 7 | blocked for BEmu/KVM | `/dev/kvm` and `bmake` are unavailable here, so no BEmu PASS is claimed. Managed QEMU/TCG native sessions now pass all 17 selected cases (platform, entropy refusal, workers, lifecycle, restart/revoke, quotas, measurement and operator demo) with stable source/image identities; this separate lane does not close BEmu/KVM. Prepare the SecureBox candidate and run `bmake -C bemu test` on a KVM-capable host; owner validation for TinaLinux, Beyond and Sigilos remains required. |
+| 7 | blocked for BEmu/KVM | `/dev/kvm` and `bmake` are unavailable here, so no BEmu PASS is claimed. Managed QEMU/TCG native sessions pass all 18 selected cases (platform, entropy refusal, workers, lifecycle, restart/revoke, quotas, measurement, operator demo and native BBAP/BBP/PQC) with stable source/image identities. The new CPL3 `bbap_pqc` worker signs `BBAP manifest digest || BBP v1.1 evidence` with sovereign ML-DSA-65; a staged host oracle and independent Python reference verify the complete 5,653-byte envelope. The accepted release package passes 14 integrity/extraction contract tests. This separate lane does not close BEmu/KVM. Prepare the SecureBox candidate and run `bmake -C bemu test` on a KVM-capable host; owner validation for TinaLinux, Beyond and Sigilos remains required. |
 | 8 | pending | Independent rebuild and provenance verification. |
 | 9 | pending | External integrator dry run. |
 | 10 | pending | Final release candidate and external-audit handoff. |
